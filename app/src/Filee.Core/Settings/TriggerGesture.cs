@@ -51,6 +51,14 @@ public enum TriggerScope
     Anywhere,
 }
 
+/// <summary>The face of the donut a gesture opens on.</summary>
+public enum DonutFace
+{
+    Front,
+    /// <summary>The back face (the second set of slices); the front when the back has no slice for the files.</summary>
+    Back,
+}
+
 /// <summary>A user-configurable gesture that opens the donut toolbar.</summary>
 public sealed class TriggerGesture
 {
@@ -74,6 +82,21 @@ public sealed class TriggerGesture
 
     public TriggerScope Scope { get; set; } = TriggerScope.FileManager;
 
+    /// <summary>
+    /// <see cref="TriggerKind.KeyChord"/> only, where the platform has a clipboard (<c>SupportsClipboard</c>): the
+    /// donut opens for the files on the clipboard, else the picture on it (a screenshot), and the results are put back
+    /// on the clipboard. With neither on it, the shortcut does nothing. Off unless the user turns it on for a shortcut
+    /// of their own choosing: the hook can't hold the keys back, so a preset combination (Shift + Cmd + V is Paste and
+    /// Match Style in most text fields) would also reach the app in front.
+    /// </summary>
+    public bool Clipboard { get; set; }
+
+    /// <summary>
+    /// The face the donut opens on (#195): two gestures with different modifiers open different sets of slices, Ctrl +
+    /// drag the front and Ctrl + Shift + drag the back, say. The flip key and the wheel still turn it over from there.
+    /// </summary>
+    public DonutFace Face { get; set; } = DonutFace.Front;
+
     public TriggerGesture Clone() => (TriggerGesture)MemberwiseClone();
 
     /// <summary>Winzlee-specific Windows shortcut; never changes Filee's separate settings.</summary>
@@ -91,6 +114,9 @@ public sealed class TriggerGesture
     {
         // On macOS Ctrl+click means right-click, and Option already means "copy" in Finder.
         var dragModifier = OperatingSystem.IsMacOS() ? ModifierKeys.Alt : ModifierKeys.Ctrl;
+        var connectModifier = OperatingSystem.IsMacOS()
+            ? ModifierKeys.Alt | ModifierKeys.Shift
+            : ModifierKeys.Ctrl | ModifierKeys.Alt;
         return
         [
             .. (OperatingSystem.IsWindows() ? [WinzleeCtrlRightClick()] : Array.Empty<TriggerGesture>()),

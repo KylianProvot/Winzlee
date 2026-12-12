@@ -25,6 +25,7 @@ public sealed partial class PresetFormatTip(
     [ObservableProperty] private string? _worksWith;
     [ObservableProperty] private string? _anyFile;
     [ObservableProperty] private string? _reason;
+    [ObservableProperty] private string? _ordinaryConversionNotice;
     [ObservableProperty] private IReadOnlyList<PresetFormatTipRow> _summaryRows = [];
     [ObservableProperty] private IReadOnlyList<PresetFormatTipRow> _fullRows = [];
     [ObservableProperty] private string? _footer;
@@ -70,6 +71,14 @@ public sealed partial class PresetFormatTip(
         BuildCount++;
         if (preset.IsGroup)
             return;
+
+        if (preset.IsCopyToFolder)
+        {
+            Title = loc.DisplayName(preset);
+            AnyFile = loc["toolbar.chip_tip.any_file"];
+            MakesBefore = loc[preset.Output.MoveInsteadOfCopy ? "presets.move_hint" : "presets.copy_hint"];
+            return;
+        }
 
         if (!preset.PacksIntoOneArchive)
         {

@@ -61,7 +61,7 @@ public static class AppHost
             EngineRegistry.FindMediaJoiner(sp.GetRequiredService<IReadOnlyList<IConverter>>()),
             sp.GetRequiredService<IPlatformServices>().MoveToTrash));
 
-        // Files dragged from a browser with only an address are downloaded without the browser's cookies.
+        // The conversion pipeline also handles files carried in browser drops and clipboard images.
         services.AddSingleton(_ => new WebDownloader(userAgent: $"Filee/{typeof(AppHost).Assembly.GetName().Version?.ToString(3)}"));
         services.AddSingleton<EngineDownloadService>();
         services.AddSingleton<PresetAvailability>();
@@ -75,6 +75,7 @@ public static class AppHost
         services.AddSingleton<TriggerService>();
         services.AddSingleton<RadialController>();
         services.AddSingleton<HatchZipService>();
+        services.AddSingleton<StagedFiles>();
         services.AddSingleton<TrayService>();
         services.AddSingleton<UpdateService>();
         services.AddSingleton<MemoryTrimmer>();

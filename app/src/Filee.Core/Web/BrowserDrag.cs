@@ -9,7 +9,7 @@
 //      (".html", ".php", no extension). The server's answer is checked again when downloading.
 //   5. Nothing else, but the drag carries the picture's pixels (a blob: address Filee can't fetch): those, as PNG.
 //
-// Plain text is never read: a selected address is text, not a file.
+// A complete standalone SVG text selection is a picture too. Other plain text is not a file.
 
 using Filee.Core.Formats;
 
@@ -48,12 +48,12 @@ public static class BrowserDrag
     /// The files in <paramref name="content"/>, in the order they were dragged; empty when it holds none (a page link,
     /// a text selection). Files of <see cref="BrowserDragContent.Files"/> not returned are disposed.
     /// </summary>
-    public static IReadOnlyList<WebDropItem> Files(BrowserDragContent content)
+    public static IReadOnlyList<WebDropItem> Files(BrowserDragContent content, bool allowRemoteAddresses = true)
     {
         var handed = new List<WebDropItem>();
         foreach (var file in content.Files)
         {
-            if (WebFileNames.IsBlocked(file.Name))
+            if (WebFileNames.IsBlocked(file.Name) || (!allowRemoteAddresses && file.RequiresNetwork))
                 file.Dispose();
             else
                 handed.Add(file);
@@ -61,10 +61,17 @@ public static class BrowserDrag
         if (handed.Count > 0)
             return handed;
 
+        if (InlineSvg.Read(content.Text(BrowserDragFormats.PlainText)) is { } svg)
+            return [WebDropItem.FromInlineSvg(svg)];
+
         var picture = content.Picture is not null;
         var html = content.Text(BrowserDragFormats.Html) ?? content.Text(BrowserDragFormats.WindowsHtml) ?? content.Text(BrowserDragFormats.MacHtml);
-        if (BrowserDragFormats.ImageOnly(html) is { } src && Address(src, image: true, Base(content)) is { } image)
+        if (BrowserDragFormats.ImageOnly(html) is { } src && Address(src, image: true, Base(content)) is { } image &&
+            (allowRemoteAddresses || !image.RequiresNetwork))
             return [image];
+
+        if (!allowRemoteAddresses)
+            return picture && content.HasAddress && content.Picture!() is { } localPixels ? [localPixels] : [];
 
         if (content.Text(BrowserDragFormats.MozFilePromiseUrl) is { } promised
             && Address(promised.Trim(), image: true, null, content.Text(BrowserDragFormats.MozFilePromiseName)?.Trim()) is { } promise)

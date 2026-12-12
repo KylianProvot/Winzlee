@@ -1,0 +1,19 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="Filee.App.Views.Pages.EncodingPage">
+  <StackPanel Spacing="12" Margin="0,12">
+    <TextBlock Classes="caption" Text="{DynamicResource tools.encoding_description}" TextWrapping="Wrap" />
+    <Grid ColumnDefinitions="*,Auto,*,Auto" ColumnSpacing="10">
+      <ComboBox x:Name="SourceFormat" HorizontalAlignment="Stretch" AutomationProperties.Name="{DynamicResource tools.source}" />
+      <Button x:Name="ReverseButton" Grid.Column="1" VerticalAlignment="Stretch" Click="Reverse"
+              ToolTip.Tip="{DynamicResource tools.reverse}" AutomationProperties.Name="{DynamicResource tools.reverse}">
+        <PathIcon Width="18" Height="18" Data="{StaticResource Icon.SwapHorizontal}" />
+      </Button>
+      <ComboBox x:Name="TargetFormat" Grid.Column="2" HorizontalAlignment="Stretch" AutomationProperties.Name="{DynamicResource tools.target}" />
+      <Button x:Name="ConvertButton" Grid.Column="3" Classes="accent" Content="{DynamicResource tools.convert}" Click="ConvertText" />
+    </Grid>
+    <TextBox x:Name="Input" AcceptsReturn="True" TextWrapping="Wrap" Height="140" PlaceholderText="{DynamicResource tools.source}" />
+    <TextBox x:Name="Output" IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap" Height="140" PlaceholderText="{DynamicResource tools.result}" />
+    <TextBlock x:Name="EncodingStatus" TextWrapping="Wrap" />
+  </StackPanel>
+</UserControl>

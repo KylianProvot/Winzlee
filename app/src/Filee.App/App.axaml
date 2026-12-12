@@ -19,6 +19,11 @@
       <!-- The Theme page's colour picker shows only the spectrum: no empty tab strip above it. Set here because its
            flyout looks resources up outside the page. -->
       <x:Double x:Key="ColorViewTabStripHeight">0</x:Double>
+      <!-- The picker's own panels draw their background and borders from these: clear, so the card (the
+           FlyoutPresenter.nopadding style below) is the only surface and no stray lines show. -->
+      <SolidColorBrush x:Key="ColorViewContentBackgroundBrush" Color="Transparent" />
+      <SolidColorBrush x:Key="ColorViewContentBorderBrush" Color="Transparent" />
+      <SolidColorBrush x:Key="ColorViewTabBorderBrush" Color="Transparent" />
     </ResourceDictionary>
   </Application.Resources>
 

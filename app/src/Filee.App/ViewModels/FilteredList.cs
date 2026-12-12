@@ -17,8 +17,10 @@ public sealed class FilteredList<T> : ObservableCollection<T> where T : class
     {
         _source = source;
         _texts = texts;
+        // A new list has an empty query and no listeners yet.
+        foreach (var item in source)
+            Items.Add(item);
         source.CollectionChanged += (_, _) => Refresh();
-        Refresh();
     }
 
     /// <summary>What was typed; empty shows everything. Matches any part of a text, ignoring case.</summary>
@@ -42,9 +44,10 @@ public sealed class FilteredList<T> : ObservableCollection<T> where T : class
     public void Refresh()
     {
         var wanted = _source.Where(Matches).ToList();
+        var wantedSet = wanted.ToHashSet();
         for (var i = Count - 1; i >= 0; i--)
         {
-            if (!wanted.Contains(this[i]))
+            if (!wantedSet.Contains(this[i]))
                 RemoveAt(i);
         }
         for (var i = 0; i < wanted.Count; i++)

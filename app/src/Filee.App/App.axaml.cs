@@ -1,5 +1,6 @@
 // Application start-up: builds services, applies settings, wires global gestures to the donut toolbar.
 
+using System.Diagnostics;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
@@ -12,6 +13,7 @@ using Filee.Core.Conversion;
 using Filee.Core.Localization;
 using Filee.Core.Platform;
 using Filee.Core.Settings;
+using Filee.Core.Web;
 using Filee.Engines.Infrastructure;
 using Microsoft.Extensions.Logging;
 
@@ -21,6 +23,7 @@ public partial class App : Application
 {
     private readonly List<string> _pendingConvertFiles = [];
     private IDisposable? _convertDebounce;
+    private SelectionLaunches? _launches;
     private bool _selectionPending;
 
     /// <summary>Forwarded launches and empty selections can come in bursts: a few lines a minute are enough.</summary>
@@ -32,10 +35,19 @@ public partial class App : Application
         SingleSelectionGuard.Register();
     }
 
-    public override void OnFrameworkInitializationCompleted()
+    public override async void OnFrameworkInitializationCompleted()
     {
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
+            try { await PortableFirstStart.RunAsync(); }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                Program.Log.LogError(ex, "Portable first-start preparation failed");
+                desktop.Shutdown(1);
+                return;
+            }
+            // macOS preloads settings to configure its Dock; reload after a possible import.
+            if (PortableMode.IsEnabled) Program.PreloadedStore?.Load();
             AppHost.Build(preloadedStore: Program.PreloadedStore);
             Start(desktop);
         }
@@ -64,6 +76,15 @@ public partial class App : Application
         var store = AppHost.Get<UserDataStore>();
         if (Program.PreloadedStore is null)
             store.Load();
+        // Before anything downloads: the proxy from Settings, read for each request so a change there applies at once.
+        ProxySetting.Use(() => store.Settings.Proxy);
+        if (!string.IsNullOrWhiteSpace(store.Settings.Proxy))
+        {
+            if (ProxySetting.TryParse(store.Settings.Proxy, out var proxy) && proxy is not null)
+                log.LogInformation("Downloads go through the proxy {Proxy}", ProxySetting.Describe(proxy));
+            else
+                log.LogWarning("The proxy in the settings isn't a proxy address; downloads use the system's");
+        }
 
         var loc = AppHost.Get<LocalizationService>();
         loc.Attach(this);
@@ -83,13 +104,13 @@ public partial class App : Application
         });
         // Every engine's availability, checked once off the UI thread: the first donut or drop otherwise starts
         // every engine's check (FFmpeg -version, folder searches) on the UI thread and freezes it meanwhile.
-        _ = AppHost.Get<ConverterCatalog>().CheckInBackgroundAsync();
-
+        var catalog = AppHost.Get<ConverterCatalog>();
+        _ = catalog.CheckInBackgroundAsync();
         // Global gestures → donut toolbar
         var triggers = AppHost.Get<TriggerService>();
         var radial = AppHost.Get<RadialController>();
         var platform = AppHost.Get<IPlatformServices>();
-        triggers.DragStarted += (_, e) => radial.ShowForDrag(e.X, e.Y);
+        triggers.DragStarted += (_, e) => radial.ShowForDrag(e.X, e.Y, OpensBack(e));
         triggers.DragEnded += (_, _) => radial.OnDragGestureEnded();
         triggers.SelectionGesture += async (_, e) =>
         {
@@ -98,10 +119,28 @@ public partial class App : Application
             _selectionPending = true;
             try
             {
+                // A clipboard shortcut converts the clipboard only: with nothing convertible on it, it does nothing.
+                // Falling back to the file manager's selection would convert whatever is selected in a window in
+                // the background, from any app, for a shortcut set to Everywhere.
+                if (e.Gesture is { Clipboard: true })
+                {
+                    if (platform.SupportsClipboard)
+                        ShowForClipboard(radial, platform, e.X, e.Y, OpensBack(e), log);
+                    return;
+                }
+                var selectionStart = Stopwatch.GetTimestamp();
                 var files = OperatingSystem.IsMacOS()
-                    ? await Task.Run(platform.GetFileManagerSelection) : platform.GetFileManagerSelection();
+                    ? await Task.Run(platform.GetFileManagerSelection)
+                    : await SelectionRetry.ReadAsync(platform.GetFileManagerSelection,
+                        () => Filee.Platform.Windows.NativeSelectionWindow.Current,
+                        OperatingSystem.IsWindows());
                 if (files.Count > 0 && !store.Settings.Paused)
-                    radial.ShowForFiles(e.X, e.Y, files);
+                {
+                    var selectionTime = Stopwatch.GetElapsedTime(selectionStart);
+                    if (selectionTime.TotalMilliseconds >= 250)
+                        log.LogInformation("Explorer selection took {ElapsedMs:F0} ms", selectionTime.TotalMilliseconds);
+                    radial.ShowForFiles(e.X, e.Y, files, backFace: OpensBack(e));
+                }
                 else if (files.Count == 0 && Throttle.TryEnter("empty-selection", out var held))
                     log.LogInformation("The selection shortcut found no selected files in {Window}{Elevation}{Held}",
                         platform.DescribeForegroundWindow() is { Length: > 0 } window ? window : "the foreground window",
@@ -121,13 +160,15 @@ public partial class App : Application
             }
         };
         triggers.Start();
-        log.LogInformation("Filee {Version} started", UpdateService.CurrentVersion);
+        log.LogInformation("Winzlee {Version} started", UpdateService.CurrentVersion);
         // Which way the transparent windows (donut, toast) are drawn, for reports of one that isn't see-through (#269).
         if (OperatingSystem.IsWindows())
         {
             log.LogInformation("{Rendering}", WindowsRendering.Describe(Environment.GetEnvironmentVariable(WindowsRendering.Variable)));
             TransparentWindows.Watch(log);
         }
+        else if (Program.LinuxDrawsInSoftware)
+            log.LogInformation("Rendering: software ({Variable})", WindowsRendering.Variable);
         // macOS: ask for Accessibility with the system's own alert when the user opened Filee (not at sign-in) and
         // a drag gesture is on, once ever (see ShouldAskForPermission). The home page keeps a reminder until it is
         // given. Asked once the main window is up: asked earlier, the alert ends up behind it.
@@ -172,6 +213,7 @@ public partial class App : Application
         {
             AppHost.Get<ConversionService>().StopHatchZipOnExit();
             UiZoom.Flush();
+            DonutLookSave.Flush();
             watchdog.Dispose();
             AppHost.Get<MemoryTrimmer>().Dispose();
             AppHost.Get<TriggerService>().Dispose();
@@ -187,6 +229,8 @@ public partial class App : Application
                         || Program.Options.ConvertFiles.Count > 0,
             updated: Program.Options.WhatsNew, updatedFrom: Program.Options.UpdatedFrom);
         HandleCommandLine(Program.Options, firstLaunch: true);
+        if (OperatingSystem.IsWindows())
+            Dispatcher.UIThread.Post(radial.PrepareWindow, DispatcherPriority.Background);
         if (OperatingSystem.IsMacOS())
             this.TryGetFeature<IActivatableLifetime>()?.Activated += (_, e) =>
             {
@@ -201,10 +245,54 @@ public partial class App : Application
                     });
             };
         WatchForUpdates(store);
+        // Started to the tray (at sign-in): no job or window would ask for a trim, however long Filee waits there (#957).
+        if (AppHost.Get<WindowService>().Main is null)
+            AppHost.Get<MemoryTrimmer>().Request();
         // Filee runs as administrator while Explorer doesn't (an installer started "as administrator" started it):
         // say so once, next to the tray, and on the Home page for as long as it lasts.
         if (AppHost.Get<ElevationService>().ShellCannotReachFilee)
             DispatcherTimer.RunOnce(() => AppHost.Get<WindowService>().ShowElevationNotice(), TimeSpan.FromSeconds(2));
+    }
+
+    /// <summary>The gesture is set to open the donut on its back face.</summary>
+    private static bool OpensBack(GestureEventArgs e) => e.Gesture is { Face: DonutFace.Back };
+
+    /// <summary>
+    /// Opens the donut for the files on the clipboard, else for its picture (a screenshot), which is saved when it
+    /// converts, like a picture from a browser, without keeping the original. The results go back on the clipboard.
+    /// With neither on the clipboard, nothing opens.
+    /// </summary>
+    private static void ShowForClipboard(RadialController radial, IPlatformServices platform, int x, int y, bool backFace, ILogger log)
+    {
+        ClipboardContent? content;
+        try
+        {
+            content = platform.ReadClipboard();
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            log.LogWarning(ex, "Could not read the clipboard");
+            return;
+        }
+        if (content is { Files.Count: > 0 })
+        {
+            radial.ShowForFiles(x, y, content.Files, toClipboard: true, backFace: backFace);
+            return;
+        }
+        if (content?.Picture is not { Length: > 0 } picture)
+        {
+            if (Throttle.TryEnter("empty-clipboard", out var held))
+                log.LogInformation("Nothing to convert on the clipboard{Held}", LogThrottle.HeldText(held));
+            return;
+        }
+        var name = $"Clipboard {DateTime.Now:yyyy-MM-dd HH.mm.ss}.{content.PictureExtension ?? "png"}";
+        var web = new Filee.Core.Web.WebDrop([Filee.Core.Web.WebDropItem.FromBytes(name, picture)], Filee.Core.Web.WebDrop.DefaultWorkRoot)
+        {
+            SaveOnlyConverted = true,
+        };
+        log.LogInformation("The clipboard shortcut opens the donut for a {Extension} picture of {Bytes} bytes",
+            content.PictureExtension, picture.Length);
+        radial.ShowForFiles(x, y, web.Placeholders, web: web, toClipboard: true, backFace: backFace);
     }
 
     private void ListenForLaterLaunches(SingleInstance instance, ILogger log)
@@ -214,6 +302,11 @@ public partial class App : Application
             if (Throttle.TryEnter("forwarded", out var held))
                 log.LogInformation("A later launch handed over {Count} argument(s){Held}", args.Length, LogThrottle.HeldText(held));
             Dispatcher.UIThread.Post(() => HandleCommandLine(CommandLine.Parse(args), forwarded: true));
+        };
+        instance.ListeningFailed += ex =>
+        {
+            if (Throttle.TryEnter("listening", out var held))
+                log.LogWarning(ex, "A later launch couldn't be taken, trying the next{Held}", LogThrottle.HeldText(held));
         };
         instance.StartListening();
     }
@@ -241,27 +334,6 @@ public partial class App : Application
         // The last run's update failed after Filee closed (Linux): the installer rolled back and started this copy.
         if (updates.CheckPendingFailure(store.Directory))
             Dispatcher.UIThread.Post(async () => await AppHost.Get<WindowService>().ShowUpdateRolledBackAsync(updates.LastFailureLogPath));
-        updates.StartPeriodicChecks(() => store.Settings.CheckForUpdates, TimeSpan.FromSeconds(20));
-        DispatcherTimer.RunOnce(() => NotifyEngineUpdates(store), TimeSpan.FromSeconds(25));
-    }
-
-    /// <summary>
-    /// Engines the user downloaded that are older than the versions this Filee pins (it was updated since): one
-    /// notice per new version, only to people who installed that engine, and only while update checks are on.
-    /// </summary>
-    private static void NotifyEngineUpdates(UserDataStore store)
-    {
-        if (!store.Settings.CheckForUpdates)
-            return;
-        var downloads = AppHost.Get<EngineDownloadService>();
-        downloads.RefreshStatus();
-        var outdated = downloads.Outdated;
-        if (!outdated.Any(p => store.Settings.NotifiedEngineVersions.GetValueOrDefault(p.Package.Id) != p.Version))
-            return;
-        foreach (var package in outdated)
-            store.Settings.NotifiedEngineVersions[package.Package.Id] = package.Version ?? "";
-        store.SaveSettings();
-        AppHost.Get<WindowService>().ShowEngineUpdateNotice(outdated);
     }
 
     /// <summary>Applies everything derived from settings. Called at start-up and whenever settings are saved.</summary>
@@ -313,8 +385,13 @@ public partial class App : Application
         options.DeleteListFile();
         if (options.ConvertFiles.Count > 0)
         {
-            // Explorer may start one process per selected file: collect them for a moment, then open once.
-            _pendingConvertFiles.AddRange(options.ConvertFiles);
+            // Explorer may start one process per selected file: the first one brings the selection, or (when it can't
+            // be read) they are collected for a moment and later ones join the donut (see OpenPendingFiles).
+            _launches ??= new SelectionLaunches(ReadSelectionForLaunch);
+            var added = _launches.Arrived(options.ConvertFiles);
+            if (added.Count == 0)
+                return;
+            _pendingConvertFiles.AddRange(added);
             _convertDebounce?.Dispose();
             _convertDebounce = DispatcherTimer.RunOnce(OpenPendingFiles, TimeSpan.FromMilliseconds(350));
             return;
@@ -324,22 +401,9 @@ public partial class App : Application
         ApplyInstallerChoices(options, store);
         // A forwarded --background must stay silent even with an already running Winzlee.
         if (!options.Background || options.ShowSettings)
-            AppHost.Get<WindowService>().ShowMain(store.Settings.FirstRunCompleted ? null : "home");
-
-        if (options.InstallEngines is { } engines)
-        {
-            // Picked on the installer's engine page: download them now. Picking none answers the first-run question.
-            if (engines.Count > 0)
-                AppHost.Get<WindowService>().ShowEngineSetup(engines);
-        }
-        // No first-run dependency wizard: the installer offers optional engines, and portable users can
-        // add them any time in Settings > General. Only explicit --install-engines choices open it.
-        if (!store.Settings.FirstRunCompleted && !options.Background)
-        {
-            // Defer first-run completion until the user opens the interface.
-            store.Settings.FirstRunCompleted = true;
-            store.SaveSettings();
-        }
+            AppHost.Get<WindowService>().ShowMainWithEngineChoices(store.Settings.FirstRunCompleted ? null : "home", options.InstallEngines);
+        else if (options.InstallEngines is { Count: > 0 } engines)
+            AppHost.Get<WindowService>().ShowEngineSetup(engines);
     }
 
     /// <summary>
@@ -365,10 +429,34 @@ public partial class App : Application
     {
         var files = _pendingConvertFiles.Distinct(FileSystemPaths.Comparer).ToList();
         _pendingConvertFiles.Clear();
+        var radial = AppHost.Get<RadialController>();
+        // A launch that came after a longer gap belongs with the ones the open donut has: replacing them lost those files.
+        if (radial.TryAddFiles(files))
+            return;
         var (x, y) = AppHost.Get<TriggerService>().LastCursor;
         if (x == 0 && y == 0 && AppHost.Get<WindowService>().Main is { } main)
             (x, y) = (main.Position.X + 200, main.Position.Y + 200);
-        AppHost.Get<RadialController>().ShowForFiles(x, y, files, forAnotherProcess: true);
+        radial.ShowForFiles(x, y, files, forAnotherProcess: true);
+    }
+
+    /// <summary>The selection a launch for one file may be part of. Only Windows' menu entry starts one process per file.</summary>
+    private static IReadOnlyList<string> ReadSelectionForLaunch()
+    {
+        if (!OperatingSystem.IsWindows())
+            return [];
+        var log = AppHost.Get<ILogger<App>>();
+        try
+        {
+            var selection = AppHost.Get<IPlatformServices>().GetFileManagerSelection();
+            log.LogInformation("A launch for one file found {Count} selected file(s) in {Window}", selection.Count,
+                AppHost.Get<IPlatformServices>().DescribeForegroundWindow());
+            return selection;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            log.LogWarning(ex, "Could not read the selection for a launch");
+            return [];
+        }
     }
 
 }

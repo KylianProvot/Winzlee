@@ -1,5 +1,5 @@
 // Embedded HatchZip CLI adapter. The source archive is never modified without an explicit UI choice.
-// v0.1.7 is packaged (checksum verified) by .github/workflows/winzlee-v09-archives.yml.
+// The build/fetch-hatchzip.ps1 script verifies the official Windows CLI archive.
 using System.ComponentModel;
 using System.Diagnostics;
  

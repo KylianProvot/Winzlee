@@ -3,8 +3,10 @@
 // Mirrors PandocAstReader: headings (with their ids as bookmarks), paragraphs, bold / italic / strike / sub- and
 // superscript / inserted / marked text, code, lists (1. / a. / i. / A. / I. with the start number, nested levels),
 // task lists, block quotes, pipe and grid tables with spans, definition lists, links, images, footnotes and math.
-// The YAML front matter's "title" becomes the document title. Raw HTML is skipped, except <br>.
+// The YAML front matter's "title" becomes the document title. Raw HTML is skipped, except <br>. A code block is one
+// shaded box in a monospace font: a borderless one-column table with a row per line, so it can break across pages.
 
+using Filee.Engines.Infrastructure;
 using Markdig;
 using Markdig.Extensions.DefinitionLists;
 using Markdig.Extensions.Footnotes;
@@ -23,6 +25,10 @@ internal sealed class MarkdownReader
     /// <summary>Indent per block quote level (same as PandocAstReader).</summary>
     private const int QuoteIndent = 2000;
 
+    /// <summary>A block quote's bar and background (#1098): the indent alone doesn't read as a quote on a page.</summary>
+    private static readonly HBorder QuoteBar = new(HBorderStyle.Solid, 1, "#B8B8C0");
+    private const string QuoteFill = "#F7F7F9";
+
     /// <summary>GitHub-style Markdown plus the common extensions (tables, footnotes, task lists, math, …).</summary>
     public static readonly MarkdownPipeline Pipeline = new MarkdownPipelineBuilder()
         .UseAdvancedExtensions()
@@ -31,6 +37,19 @@ internal sealed class MarkdownReader
 
     private static readonly HCharFormat Plain = default;
     private static readonly HCharFormat CodeFormat = new(Shade: "#F1F0F5");
+
+    /// <summary>Monospace fonts for code blocks, the first installed one wins (Windows, macOS, Linux).</summary>
+    private static readonly string[] MonospaceFonts = ["Consolas", "Menlo", "DejaVu Sans Mono", "Liberation Mono", "Courier New"];
+
+    private static readonly Lazy<HCharFormat> CodeBlockFormat = new(() =>
+    {
+        var font = MonospaceFonts.FirstOrDefault(f => RhwpFonts.Find(f) is { Usable: true }) ?? "Courier New";
+        return new HCharFormat(Font: font);
+    });
+
+    /// <summary>Padding inside a code box: 2 mm at the sides, 1.5 mm above the first line and below the last.</summary>
+    private const int CodeSidePadding = 567;
+    private const int CodeEndPadding = 425;
     private readonly string _baseFolder;
     private readonly string? _resourceRoot;
 
@@ -43,7 +62,7 @@ internal sealed class MarkdownReader
     /// <summary>Parses Markdown text.</summary>
     /// <param name="markdown">The document text.</param>
     /// <param name="baseFolder">Folder of the Markdown file: relative image paths are resolved against it.</param>
-    /// <param name="resourceRoot">When set, images must be inside this folder (e.g. an unpacked TXTZ book).</param>
+    /// <param name="resourceRoot">Folder images must be inside (e.g. an unpacked TXTZ book); default: <paramref name="baseFolder"/>.</param>
     public static HDocument Read(string markdown, string baseFolder, string? resourceRoot = null)
     {
         var parsed = Markdown.Parse(markdown, Pipeline);
@@ -55,8 +74,8 @@ internal sealed class MarkdownReader
         return document;
     }
 
-    /// <summary>List nesting and quote indentation of the blocks being read.</summary>
-    private readonly record struct Context(int ListLevel = 0, int Indent = 0);
+    /// <summary>List nesting and indentation of the blocks being read, and whether they are inside a block quote.</summary>
+    private readonly record struct Context(int ListLevel = 0, int Indent = 0, bool Quote = false);
 
     // ───────────────────────── Blocks ─────────────────────────
 
@@ -83,13 +102,13 @@ internal sealed class MarkdownReader
                 List(list, output, context);
                 break;
             case QuoteBlock quote:
-                Blocks(quote, output, context with { Indent = context.Indent + QuoteIndent });
+                Blocks(quote, output, context with { Indent = context.Indent + QuoteIndent, Quote = true });
                 break;
             case MathBlock math:
                 CodeLines(math, output, context, Plain with { Italic = true });
                 break;
             case CodeBlock code:
-                CodeLines(code, output, context, CodeFormat);
+                output.Add(CodeBox(code, context));
                 break;
             case ThematicBreakBlock:
                 output.Add(NewParagraph(context));
@@ -110,7 +129,12 @@ internal sealed class MarkdownReader
     }
 
     private static HParagraph NewParagraph(Context context) =>
-        new() { Format = context.Indent > 0 ? new HParaFormat(Left: context.Indent) : default };
+        new()
+        {
+            Format = context.Quote ? new HParaFormat(Left: context.Indent, LeftBar: QuoteBar, Fill: QuoteFill)
+                : context.Indent > 0 ? new HParaFormat(Left: context.Indent)
+                : default,
+        };
 
     private HParagraph Paragraph(ContainerInline? inlines, Context context)
     {
@@ -138,6 +162,38 @@ internal sealed class MarkdownReader
                 paragraph.Inlines.Add(new HText(line, format));
             output.Add(paragraph);
         }
+    }
+
+    /// <summary>
+    /// A code block as one shaded box (#406): before, each line was a paragraph with shaded text, which left a strip per
+    /// line, gaps between them and none on empty lines.
+    /// </summary>
+    private static HTable CodeBox(LeafBlock code, Context context)
+    {
+        var lines = code.Lines.ToString().Replace("\r\n", "\n").Split('\n');
+        // The sides are padded by the table; the first line's cell is padded above and the last one's below.
+        var single = lines.Length == 1;
+        var table = new HTable
+        {
+            ColumnCount = 1,
+            Indent = context.Indent,
+            Borders = HBorders.Empty,
+            CellMargin = new HInsets(CodeSidePadding, CodeSidePadding, single ? CodeEndPadding : 0, single ? CodeEndPadding : 0),
+        };
+        for (var i = 0; i < lines.Length; i++)
+        {
+            var cell = new HCell { Fill = CodeFormat.Shade, Borders = HBorders.Empty };
+            if (!single && (i == 0 || i == lines.Length - 1))
+                cell.CellMargin = new HInsets(CodeSidePadding, CodeSidePadding, i == 0 ? CodeEndPadding : 0, i == 0 ? 0 : CodeEndPadding);
+            var paragraph = new HParagraph();
+            if (lines[i].Length > 0)
+                paragraph.Inlines.Add(new HText(lines[i], CodeBlockFormat.Value));
+            cell.Blocks.Add(paragraph);
+            var row = new HRow();
+            row.Cells.Add(cell);
+            table.Rows.Add(row);
+        }
+        return table;
     }
 
     private static HNumbering Numbering(ListBlock list)
@@ -370,24 +426,12 @@ internal sealed class MarkdownReader
         };
     }
 
-    /// <summary>Local image path of a Markdown image target, or null for remote / missing images.</summary>
-    internal static string? ResolveImage(string? target, string baseFolder, string? resourceRoot = null)
-    {
-        if (string.IsNullOrWhiteSpace(target) || target.Contains("://", StringComparison.Ordinal) && !target.StartsWith("file:", StringComparison.OrdinalIgnoreCase))
-            return null;
-        try
-        {
-            var path = target.StartsWith("file:", StringComparison.OrdinalIgnoreCase)
-                ? new Uri(target).LocalPath
-                : Uri.UnescapeDataString(target);
-            var candidate = Path.IsPathRooted(path) ? path : Path.Combine(baseFolder, path);
-            return HtmlReader.InsideFolder(candidate, resourceRoot) && File.Exists(candidate) ? Path.GetFullPath(candidate) : null;
-        }
-        catch (Exception ex) when (ex is ArgumentException or UriFormatException or NotSupportedException or PathTooLongException)
-        {
-            return null;
-        }
-    }
+    /// <summary>
+    /// Local image path of a Markdown image target, or null for remote / missing images and images outside
+    /// <paramref name="resourceRoot"/> (default: <paramref name="baseFolder"/>, see <see cref="DocumentFiles"/>).
+    /// </summary>
+    internal static string? ResolveImage(string? target, string baseFolder, string? resourceRoot = null) =>
+        DocumentFiles.Find(target, baseFolder, resourceRoot ?? baseFolder);
 
     // ───────────────────────── Helpers ─────────────────────────
 

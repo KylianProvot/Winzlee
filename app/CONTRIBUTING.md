@@ -34,15 +34,28 @@ dotnet test Filee.slnx -c Release
 pwsh build/build-portable.ps1 -Runtime linux-x64
 ```
 
-Use the matching runtime on a Mac or ARM64 Linux machine. Packaging runs on Linux/macOS so archives retain
+Use the matching runtime on a Mac or ARM64 Linux machine. A Mac also needs dmgbuild for the disk image. Homebrew's
+Python refuses `pip install` outside a virtual environment (PEP 668), so install it into one and run the build from
+a shell where that environment is active:
+
+```sh
+python3 -m venv ~/.venvs/filee-dmg
+source ~/.venvs/filee-dmg/bin/activate
+python3 -m pip install -r installer/macos/dmg/requirements.txt
+```
+
+`build-portable.ps1` checks for it with `python3 -c 'import dmgbuild'`, so a pipx install isn't found.
+Magick.NET has no ImageMagick library for Intel Macs: there,
+put Filee's own next to each build after building, e.g.
+`pwsh build/fetch-magick-native.ps1 -Runtime osx-x64 -Destination src/Filee.App/bin/Debug/net10.0`. Packaging runs on Linux/macOS so archives retain
 executable permissions. Each archive contains the app, CLI, rhwp, 7-Zip, installation instructions and per-user
 install/uninstall scripts. `Filee-<version>-<rid>-SHA256SUMS.txt` verifies the archive. macOS bundles use
 `com.filee.app` and a development ad-hoc signature by default; public distribution still needs Developer ID signing
 and notarization. `-SigningIdentity` can supply a signing identity, but does not perform notarization.
 
 Linux release packages must run on Ubuntu 22.04 (glibc 2.35). CI builds rhwp from source on Ubuntu 22.04
-(`build/build-linux-native.py`) and passes it with `-RhwpOverride`; a local package without it needs the glibc of the
-machine that built it. Check a package with
+(`build/build-native.py`) and passes it with `-RhwpOverride` (and on ARM64 Unhwp's library with `-UnhwpOverride`); a
+local package without it needs the glibc of the machine that built it. Check a package with
 `python3 build/check-elf-glibc.py --max 2.35 <unpacked package>`. See [docs/ENGINES.md](docs/ENGINES.md#linux-builds-for-older-glibc).
 
 - **Linux:** drag gestures require X11 by default. Install the Avalonia desktop dependencies (fontconfig, FreeType, X11,
@@ -78,6 +91,8 @@ keep macOS marked as a preview until it is notarized.
 Read [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) first. In short:
 
 - **New file format or engine** → `src/Filee.Engines`, see [docs/ADDING-A-CONVERTER.md](docs/ADDING-A-CONVERTER.md).
+  Which formats and tools are shown by default, and which new output formats come in, is in
+  [docs/FORMAT-RULES.md](docs/FORMAT-RULES.md).
 - **New language** → `src/Filee.App/Assets/i18n`, see [docs/ADDING-A-LANGUAGE.md](docs/ADDING-A-LANGUAGE.md).
 - **UI** → `src/Filee.App/Views` (XAML) + `ViewModels` (CommunityToolkit.Mvvm).
 - **Domain rules** (routes, output names, settings) → `src/Filee.Core` — no UI or OS code here.
@@ -113,15 +128,16 @@ Read [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) first. In short:
 Bump `<Version>` in `Directory.Build.props`, merge, then push a tag `vX.Y.Z`. `.github/workflows/release.yml` runs the
 tests and `build/build-installer.ps1 -Portable`: it publishes the app (`-p:FileeRelease=true`, which lets it register
 Explorer and startup entries), adds the Explorer menu extension and the bundled rhwp and 7-Zip, compiles
-`src/Filee.Setup` (Filee's own installer) and appends the app to it. It drafts the release with the Linux and macOS
-packages and release notes generated from the merged pull requests, and keeps the tested Windows build unsigned (the
-artifact `windows-unsigned`).
+`src/Filee.Setup` (Filee's own installer) and appends the app to it, for x64 and, on a Windows 11 ARM64 runner, for
+Windows on ARM64 (`-Runtime win-arm64`). It keeps both tested Windows builds unsigned (the artifacts
+`windows-unsigned` and `windows-arm64-unsigned`) and then drafts the release with the Linux and macOS packages and
+release notes generated from the merged pull requests.
 
 Then, on a PC signed in to SimplySign Desktop (Certum's cloud certificate; its key needs the phone app's token), sign
 the Windows files and add them to the draft:
 
 ```
-pwsh build/sign-release.ps1 -Version X.Y.Z -CertificateThumbprint <sha1>
+pwsh build/sign-release.ps1 -Version X.Y.Z -CertificateThumbprint <sha1> -UpdateKey <private key file>
 ```
 
 It signs every unsigned program in the build and the Setup program, packs and signs `Filee-X.Y.Z-win-Setup.exe`, zips

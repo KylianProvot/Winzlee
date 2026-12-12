@@ -1,5 +1,6 @@
 using System.Formats.Tar;
 using System.IO.Compression;
+using System.Runtime.InteropServices;
 using System.Text;
 using Filee.Engines.Infrastructure;
 
@@ -54,6 +55,38 @@ public sealed class PortableEngineTests : IDisposable
     [Fact]
     public void Unknown_platforms_cannot_fall_back_to_Windows_downloads() =>
         Assert.Empty(EngineDownloads.ComponentsForRuntime("linux-riscv64"));
+
+    [Theory]
+    [InlineData("win-arm64", 26100, "win-x64")] // Windows 11 on ARM runs the x64 downloads under emulation
+    [InlineData("win-arm64", 22000, "win-x64")]
+    [InlineData("win-arm64", 19045, "win-arm64")] // Windows 10 on ARM can't: no downloads
+    [InlineData("win-x64", 19045, "win-x64")]
+    [InlineData("linux-arm64", 0, "linux-arm64")]
+    public void Windows_on_ARM64_downloads_the_x64_engines_from_Windows_11_on(string runtime, int build, string downloads)
+    {
+        Assert.Equal(downloads, EngineDownloads.DownloadRuntime(runtime, build));
+        Assert.Empty(EngineDownloads.ComponentsForRuntime("win-arm64"));
+    }
+
+    [Fact]
+    public void The_ARM64_Setup_packed_on_an_x64_PC_offers_what_the_ARM64_app_downloads()
+    {
+        static IEnumerable<string> Names(IEnumerable<EnginePackage> packages) => packages.Select(p => p.Id + ":" + string.Join(',', p.Components));
+        Assert.Equal(Names(EngineDownloads.Packages), Names(EngineDownloads.PackagesFor(RuntimeInformation.ProcessArchitecture)));
+        var arm64 = EngineDownloads.PackagesFor(Architecture.Arm64).Single(p => p.Id == "upscayl-bin");
+        var x64 = EngineDownloads.PackagesFor(Architecture.X64).Single(p => p.Id == "upscayl-bin");
+        if (OperatingSystem.IsWindows())
+        {
+            // The ARM64 app offers no upscaler download on Windows, so its Setup must not either.
+            Assert.Empty(arm64.Components);
+            Assert.False(EngineDownloads.CanDownload(arm64));
+            Assert.Contains("vcomp14", x64.Components);
+        }
+        else
+        {
+            Assert.Equal(x64.Components, arm64.Components);
+        }
+    }
 
     [Theory]
     [InlineData("libreoffice", "LibreOffice.app/Contents/MacOS", "soffice")]

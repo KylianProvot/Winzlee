@@ -11,6 +11,7 @@ using Filee.App.ViewModels;
 using Filee.App.ViewModels.Pages;
 using Filee.Core.Localization;
 using Filee.Core.Presets;
+using Filee.Core.Settings;
 
 namespace Filee.App.Tests;
 
@@ -29,7 +30,8 @@ public class PortugueseLocalizationTests
             Assert.False(string.IsNullOrWhiteSpace(title));
             var script = File.ReadAllText(Path.Combine(WhatsNewMedia.RepositoryRoot,
                 "installer", "linux", "kwin", "filee-donut", "contents", "code", "main.js"));
-            Assert.Contains($"w.caption === \"{title}\"", script);
+            Assert.Contains("w.caption === \"Filee Donut\"", script);
+            Assert.Equal(OperatingSystem.IsWindows() ? "Winzlee" : "Filee Donut", title);
             AppHost.Get<LocalizationService>().SetLanguage(language == "pt-PT" ? "pt-BR" : "pt-PT");
             Assert.Equal(title, window.Title);
         }
@@ -61,7 +63,7 @@ public class PortugueseLocalizationTests
     [InlineData("PT-br", "pt-PT", "pt-BR")]
     [InlineData("en", "pt-BR", "en")]
     [InlineData("invalid", "pt-BR", "pt-BR")]
-    [InlineData("auto", "it-IT", "en")]
+    [InlineData("auto", "sv-SE", "en")]
     [InlineData("auto", "", "en")]
     [InlineData("auto", "ptx", "en")]
     [InlineData("auto", "ja-JP", "ja")]
@@ -81,7 +83,7 @@ public class PortugueseLocalizationTests
     // Contextual glossary: "arquivo" remains valid pt-PT in PDF/A's archival description, for example.
     [AvaloniaTheory]
     [InlineData("common.save", "Guardar", "Salvar")]
-    [InlineData("general.show_in_dock", "Mostrar o Filee na Dock", "Mostrar o Filee no Dock")]
+    [InlineData("general.show_in_dock", "Mostrar o Winzlee na Dock", "Mostrar o Winzlee no Dock")]
     [InlineData("crop.reset", "Repor", "Redefinir")]
     [InlineData("crop.restore", "Restaurar", "Restaurar")]
     [InlineData("common.delete", "Eliminar", "Excluir")]
@@ -206,7 +208,7 @@ public class PortugueseLocalizationTests
     public void Descriptive_engine_names_are_localized_and_brands_are_preserved(string language)
     {
         TestServices.EnsureInitialized(language);
-        var vm = new MainWindowViewModel(AppHost.Services, AppHost.Get<ILocalizer>(), AppHost.Get<UpdateService>());
+        var vm = new MainWindowViewModel(AppHost.Services, AppHost.Get<ILocalizer>(), AppHost.Get<UpdateService>(), AppHost.Get<UserDataStore>());
         try
         {
             vm.Navigate("engines");

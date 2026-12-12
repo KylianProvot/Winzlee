@@ -27,8 +27,19 @@ public sealed class TriggerService : IDisposable
     private GnomePointerInput? _gnomeInput;
     private HashSet<string> _excluded = new(StringComparer.OrdinalIgnoreCase);
 
-    /// <summary>FILEE_TRACE_GESTURES=1 logs each mouse press and scope decision, to find why a gesture doesn't fire.</summary>
+    /// <summary>
+    /// FILEE_TRACE_GESTURES=1 logs each mouse press and scope decision, to find why a gesture doesn't fire, each
+    /// release with how far the mouse went while held, each drag gesture that fired and each time the gestures are set
+    /// again (a press waiting to become a drag is dropped then, #739), and on Windows each mouse move that reached
+    /// Filee late (a stuck cursor, #511).
+    /// </summary>
     private static readonly bool Trace = Environment.GetEnvironmentVariable("FILEE_TRACE_GESTURES") == "1";
+
+    /// <summary>A mouse move this late (ms) goes to the trace: the clock itself is only 16 ms exact.</summary>
+    private const long LateMove = 50;
+
+    // For the trace: where the last press was, and the held moves since it (the hook thread only).
+    private int _pressX, _pressY, _heldMoves, _farthest;
 
     public TriggerService(IPlatformServices platform, ILogger<TriggerService> log)
         // Windows must dispatch on the hook thread to suppress Ctrl + right click.
@@ -47,7 +58,12 @@ public sealed class TriggerService : IDisposable
         _detector.SystemDragThreshold = platform.SystemDragThreshold;
         _detector.ScopeFilter = InScope;
 
-        _detector.DragStarted += (g, x, y) => Post(() => DragStarted?.Invoke(this, new GestureEventArgs(g, x, y)));
+        _detector.DragStarted += (g, x, y) =>
+        {
+            if (Trace)
+                _log.LogInformation("Trace: drag gesture {Gesture} fired at {X},{Y}", g.Kind, x, y);
+            Post(() => DragStarted?.Invoke(this, new GestureEventArgs(g, x, y)));
+        };
         _detector.DragEnded += (x, y) => Post(() => DragEnded?.Invoke(this, new GestureEventArgs(null, x, y)));
         _detector.HoldTriggered += (g, x, y) => Post(() => SelectionGesture?.Invoke(this, new GestureEventArgs(g, x, y)));
         _detector.ClickTriggered += (g, x, y) => Post(() => SelectionGesture?.Invoke(this, new GestureEventArgs(g, x, y)));
@@ -62,7 +78,7 @@ public sealed class TriggerService : IDisposable
     /// <summary>The mouse button of an active drag gesture was released.</summary>
     public event EventHandler<GestureEventArgs>? DragEnded;
 
-    /// <summary>A hold or keyboard gesture: open the donut for the file manager's current selection.</summary>
+    /// <summary>Open the donut for the file manager's current selection.</summary>
     public event EventHandler<GestureEventArgs>? SelectionGesture;
 
     /// <summary>The flip key went down while <see cref="WatchFlipKey"/> was on: flip the donut.</summary>
@@ -71,11 +87,12 @@ public sealed class TriggerService : IDisposable
     /// <summary>The mouse wheel turned (up or down) while <see cref="WatchFlipKey"/> was on: flip the donut.</summary>
     public event EventHandler? FlipWheelTurned;
 
-    /// <summary>Escape pressed while the radial wheel is visible but does not own keyboard focus.</summary>
+    /// <summary>Escape pressed while the radial wheel is visible.</summary>
     public event EventHandler? RadialEscapePressed;
+    public event EventHandler<(int X, int Y)>? RadialPointerPressed;
 
-    /// <summary>Only monitor Escape globally while the radial wheel is visible.</summary>
-    public volatile bool WatchRadialEscape;
+    /// <summary>Monitor Escape and clicks while the click-mode wheel is visible.</summary>
+    public volatile bool WatchRadialDismissal;
 
     private volatile bool _watchFlipKey;
     private volatile string? _flipKey = DonutSettings.DefaultFlipKey;
@@ -114,7 +131,7 @@ public sealed class TriggerService : IDisposable
         {
             var repeat = down && _escapeKeyDown;
             _escapeKeyDown = down;
-            if (down && !repeat && WatchRadialEscape)
+            if (down && !repeat && WatchRadialDismissal)
                 Post(() => RadialEscapePressed?.Invoke(this, EventArgs.Empty));
         }
     }
@@ -147,7 +164,9 @@ public sealed class TriggerService : IDisposable
 
     public void Apply(AppSettings settings)
     {
-        _detector.Configure(settings.Triggers.Where(g => _platform.SupportsSelectionShortcut || g.Kind == TriggerKind.Drag).ToList());
+        if (Trace)
+            _log.LogInformation("Trace: gestures set again ({Count})", settings.Triggers.Count(g => g.Enabled));
+        _detector.Configure(settings.Triggers.Where(g => _platform.SupportsSelectionShortcut || g.Kind is TriggerKind.Drag or TriggerKind.Click).ToList());
         _detector.Paused = settings.Paused;
         _flipKey = settings.Donut.EffectiveFlipKey(settings.Triggers);
         _flipWheel = settings.Donut.FlipWithWheel;
@@ -202,14 +221,20 @@ public sealed class TriggerService : IDisposable
             _hook.MousePressed += (_, e) =>
             {
                 if (Trace)
-                    _log.LogInformation("Trace: press {Button} at {X},{Y}, mask {Mask} = {Modifiers}", e.Data.Button, e.Data.X, e.Data.Y, e.RawEvent.Mask, Map(e.RawEvent.Mask));
+                    _log.LogInformation("Trace: press {Button} at {X},{Y}, mask {Mask} = {Modifiers}", e.Data.Button, e.Data.X, e.Data.Y, e.RawEvent.Mask, ModifiersOf(e.RawEvent.Mask));
                 var (x, y) = ButtonPoint(e);
-                if (_detector.MouseDown(Map(e.Data.Button), x, y, Map(e.RawEvent.Mask)))
+                if (WatchRadialDismissal)
+                    Post(() => RadialPointerPressed?.Invoke(this, (x, y)));
+                (_pressX, _pressY, _heldMoves, _farthest) = (x, y, 0, 0);
+                if (_detector.MouseDown(Map(e.Data.Button), x, y, ModifiersOf(e.RawEvent.Mask)))
                     e.SuppressEvent = true; // Only effective for the synchronous Windows hook.
             };
             _hook.MouseReleased += (_, e) =>
             {
                 var (x, y) = ButtonPoint(e);
+                if (Trace)
+                    _log.LogInformation("Trace: release {Button} at {X},{Y} after {Moves} held move(s), at most {Farthest} px from the press",
+                        e.Data.Button, x, y, _heldMoves, _farthest);
                 if (_detector.MouseUp(Map(e.Data.Button), x, y))
                     e.SuppressEvent = true;
             };
@@ -330,7 +355,12 @@ public sealed class TriggerService : IDisposable
     {
         (_estX, _estY) = (e.Data.X, e.Data.Y);
         LastCursor = (e.Data.X, e.Data.Y);
-        _detector.MouseMove(e.Data.X, e.Data.Y, Map(e.RawEvent.Mask), HeldButton(e.RawEvent.Mask));
+        if (Trace && HeldButton(e.RawEvent.Mask) != TriggerMouseButton.None)
+        {
+            _heldMoves++;
+            _farthest = Math.Max(_farthest, Math.Max(Math.Abs(e.Data.X - _pressX), Math.Abs(e.Data.Y - _pressY)));
+        }
+        _detector.MouseMove(e.Data.X, e.Data.Y, MoveModifiers(e.RawEvent.Mask), HeldButton(e.RawEvent.Mask));
     }
 
     private void OnRelativeMove(MouseHookEventArgs e)
@@ -339,7 +369,7 @@ public sealed class TriggerService : IDisposable
         _estY += e.Data.Y;
         if (Trace && HeldButton(e.RawEvent.Mask) != TriggerMouseButton.None)
             _log.LogInformation("Trace: relative move {Dx},{Dy} -> {X},{Y}, mask {Mask}", e.Data.X, e.Data.Y, _estX, _estY, e.RawEvent.Mask);
-        _detector.MouseMove(_estX, _estY, Map(e.RawEvent.Mask), HeldButton(e.RawEvent.Mask));
+        _detector.MouseMove(_estX, _estY, MoveModifiers(e.RawEvent.Mask), HeldButton(e.RawEvent.Mask));
     }
 
     internal bool InScope(TriggerGesture gesture, int x, int y)
@@ -373,6 +403,15 @@ public sealed class TriggerService : IDisposable
         MouseButton.Button5 => TriggerMouseButton.X2,
         _ => TriggerMouseButton.None,
     };
+
+    /// <summary>
+    /// The modifiers a mouse event was made with: what the platform reports held (macOS, whose hook mask can lose them),
+    /// else the hook's mask. Only asked while it matters: at a press, and on moves with a button held.
+    /// </summary>
+    private ModifierKeys ModifiersOf(EventMask mask) => _platform.CurrentModifiers() ?? Map(mask);
+
+    // A move's modifiers only matter while a button is held (a modifier pressed after the button): not asked otherwise.
+    private ModifierKeys MoveModifiers(EventMask mask) => HeldButton(mask) == TriggerMouseButton.None ? Map(mask) : ModifiersOf(mask);
 
     internal static ModifierKeys Map(EventMask mask)
     {

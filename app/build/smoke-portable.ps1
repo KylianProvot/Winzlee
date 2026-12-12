@@ -31,6 +31,9 @@ New-Item -ItemType Directory -Path $WorkDir | Out-Null
 $smoke = (Resolve-Path -LiteralPath $WorkDir).Path
 Invoke-Checked 'Archive extraction' { tar -xzf $archive.FullName -C $smoke }
 $package = Join-Path $smoke ($archive.Name.Replace('.tar.gz', ''))
+if (-not (Test-Path -LiteralPath (Join-Path $package 'filee.portable') -PathType Leaf)) {
+    throw 'Portable archive is missing filee.portable.'
+}
 if ($IsMacOS) {
     Invoke-Checked 'Extracted app signature' { codesign --verify --deep --strict (Join-Path $package 'Filee.app') }
 }
@@ -69,6 +72,10 @@ if ($IsLinux) {
     $backend = Join-Path $bin 'libuiohook-xrecord.so'
     Invoke-Checked 'Load libuiohook-xrecord.so' {
         python3 -c 'import ctypes, sys; ctypes.CDLL(sys.argv[1]); print("Loaded " + sys.argv[1])' $backend
+    }
+    # Unhwp: from its package on x64, Filee's own build on ARM64 (build/build-native.py, -UnhwpOverride).
+    Invoke-Checked 'Load libunhwp.so' {
+        python3 -c 'import ctypes, sys; f = ctypes.CDLL(sys.argv[1]).unhwp_version; f.restype = ctypes.c_char_p; print("Loaded " + sys.argv[1] + ", unhwp " + f().decode())' (Join-Path $bin 'libunhwp.so')
     }
 }
 

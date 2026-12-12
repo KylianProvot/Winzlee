@@ -75,6 +75,29 @@ public class CatalogBackgroundCheckTests
     }
 
     [Fact]
+    public void Planners_are_reused_until_engine_availability_or_priority_changes()
+    {
+        var engine = new SlowEngine { Available = false };
+        engine.Gate.Set();
+        var catalog = new ConverterCatalog([engine]);
+        var before = catalog.CreateCachedPlanner([]);
+        Assert.Null(before.Plan("png", "jpg"));
+        Assert.Same(before, catalog.CreateCachedPlanner([]));
+        var assumed = catalog.CreateCachedPlanner(["slow"]);
+        Assert.NotNull(assumed.Plan("png", "jpg"));
+        Assert.Same(assumed, catalog.CreateCachedPlanner(["slow"]));
+
+        engine.Available = true;
+        catalog.Refresh();
+        var after = catalog.CreateCachedPlanner([]);
+        Assert.NotNull(after.Plan("png", "jpg"));
+        Assert.NotSame(before, after);
+
+        catalog.Priority = ["slow"];
+        Assert.NotSame(after, catalog.CreateCachedPlanner([]));
+    }
+
+    [Fact]
     public async Task A_status_asked_during_the_background_check_waits_for_it_instead_of_checking_again()
     {
         var engine = new SlowEngine { Available = true };

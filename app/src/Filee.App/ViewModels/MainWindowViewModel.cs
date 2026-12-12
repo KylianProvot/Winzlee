@@ -9,7 +9,10 @@ using CommunityToolkit.Mvvm.Input;
 using Filee.App.Services;
 using Filee.App.ViewModels.Pages;
 using Filee.Core.Localization;
+using Filee.Core.Settings;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Filee.App.ViewModels;
 
@@ -21,7 +24,19 @@ public sealed partial class NavItem(string key, string titleKey, string iconKey,
     public Geometry? Icon { get; } = Application.Current?.FindResource(iconKey) as Geometry;
     public Type PageType { get; } = pageType;
 
-    [ObservableProperty] private string _title = "";
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(Tip))]
+    private string _title = "";
+
+    /// <summary>The navigation is collapsed to icons: the title is hidden and shown as a tooltip instead.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(Tip), nameof(ShowTitle))]
+    private bool _collapsed;
+
+    public bool ShowTitle => !Collapsed;
+
+    /// <summary>The tooltip: the title while collapsed (no text is shown then), else none.</summary>
+    public string? Tip => Collapsed ? Title : null;
 
     public void Refresh(ILocalizer loc) => Title = loc[TitleKey];
 }
@@ -32,17 +47,38 @@ public sealed partial class NavItem(string key, string titleKey, string iconKey,
 /// </summary>
 public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 {
-    private readonly IServiceProvider _services;
     private readonly ILocalizer _loc;
+    private readonly UserDataStore _store;
+    private readonly ILogger _log;
+    private readonly Func<Type, ObservableObject> _createPage;
+    private MaskingPageViewModel? _masking;
     private bool _disposed;
+
+    /// <summary>Width of the navigation with its titles, and collapsed to icons.</summary>
+    private const double NavExpandedWidth = 226;
+    private const double NavCollapsedWidth = 72;
 
     /// <summary>The repository, for the GitHub button above the version.</summary>
     public string RepositoryUrl => UpdateService.RepositoryUrl;
 
     public MainWindowViewModel(IServiceProvider services, ILocalizer loc, UpdateService updates)
+        : this(services, loc, updates, services.GetRequiredService<UserDataStore>()) { }
+
+    public MainWindowViewModel(IServiceProvider services, ILocalizer loc, UpdateService updates, UserDataStore store)
+        : this(services, loc, updates, store, services.GetService<ILogger<MainWindowViewModel>>() ?? (ILogger)NullLogger.Instance,
+            type => type == typeof(BatchRenamePageViewModel) ? services.GetRequiredService<BatchRenamePageViewModel>() : (ObservableObject)ActivatorUtilities.CreateInstance(services, type))
     {
-        _services = services;
+    }
+
+    /// <summary><paramref name="createPage"/> builds a page's view model from its type (tests pass one that throws).</summary>
+    internal MainWindowViewModel(IServiceProvider services, ILocalizer loc, UpdateService updates, UserDataStore store,
+        ILogger log, Func<Type, ObservableObject> createPage)
+    {
         _loc = loc;
+        _store = store;
+        _log = log;
+        _createPage = createPage;
+        _isNavCollapsed = store.Settings.NavCollapsed;
         Updates = updates;
         updates.PropertyChanged += OnUpdatesChanged;
         RefreshVersionTexts();
@@ -54,15 +90,22 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             new("toolbar", "nav.toolbar", "Icon.Donut", typeof(ToolbarPageViewModel)),
             new("presets", "nav.presets", "Icon.Tune", typeof(PresetsPageViewModel)),
             new("rename", "nav.rename", "Icon.Pencil", typeof(BatchRenamePageViewModel)),
+            new("encoding", "tools.encoding", "Icon.Tune", typeof(EncodingPageViewModel)),
+            new("qr-code", "tools.qr", "Icon.QrCode", typeof(QrCodePageViewModel)),
+            new("metadata", "preset.metadata", "Icon.Info", typeof(MetadataPageViewModel)),
+            new("masking", "masking.title", "Icon.Crop", typeof(MaskingPageViewModel)),
             new("watch", "nav.watch", "Icon.Folder", typeof(WatchFoldersPageViewModel)),
             new("theme", "nav.theme", "Icon.Palette", typeof(ThemePageViewModel)),
             new("engines", "nav.engines", "Icon.Engine", typeof(EnginesPageViewModel)),
             new("about", "nav.about", "Icon.Info", typeof(AboutPageViewModel)),
         ];
         foreach (var item in Items)
+        {
             item.Refresh(loc);
+            item.Collapsed = _isNavCollapsed;
+        }
         // Keep all routes for existing links/tests, but simplify visible navigation.
-        PrimaryItems = Items.Where(i => i.Key is "home" or "triggers" or "toolbar" or "presets" or "rename").ToList();
+        PrimaryItems = Items.Where(i => i.Key is "home" or "triggers" or "toolbar" or "presets" or "rename" or "encoding" or "qr-code" or "metadata" or "masking").ToList();
         loc.LanguageChanged += OnLanguageChanged;
         _selectedItem = Items[0];
         _currentPage = CreatePage(Items[0]);
@@ -71,17 +114,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     public IReadOnlyList<NavItem> Items { get; }
     public IReadOnlyList<NavItem> PrimaryItems { get; }
 
-    // A PowerToys-style hamburger reduces navigation to a thin icon rail.
-    [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(IsNavigationCollapsed))]
-    [NotifyPropertyChangedFor(nameof(SidebarWidth))]
-    private bool _isNavigationExpanded = true;
-
-    public bool IsNavigationCollapsed => !IsNavigationExpanded;
-    public double SidebarWidth => IsNavigationExpanded ? 226 : 72;
-
-    [RelayCommand]
-    private void ToggleNavigation() => IsNavigationExpanded = !IsNavigationExpanded;
+    public bool IsNavigationExpanded => !IsNavCollapsed;
 
     public NavItem? SelectedPrimaryItem
     {
@@ -101,6 +134,26 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
     [RelayCommand]
     private void OpenAbout() => Navigate("about");
+
+    /// <summary>The navigation shows only icons (with tooltips), as the user left it (<see cref="AppSettings.NavCollapsed"/>).</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(NavWidth), nameof(NavToggleTip), nameof(IsNavigationExpanded))]
+    private bool _isNavCollapsed;
+
+    public double NavWidth => IsNavCollapsed ? NavCollapsedWidth : NavExpandedWidth;
+
+    /// <summary>Tooltip and screen-reader name of the button that collapses or expands the navigation.</summary>
+    public string NavToggleTip => _loc[IsNavCollapsed ? "nav.expand" : "nav.collapse"];
+
+    [RelayCommand]
+    private void ToggleNav() => IsNavCollapsed = !IsNavCollapsed;
+
+    partial void OnIsNavCollapsedChanged(bool value)
+    {
+        foreach (var item in Items)
+            item.Collapsed = value;
+        _store.SaveNavCollapsed(value);
+    }
 
     /// <summary>Update state for the bottom of the navigation (version, "update available" button).</summary>
     public UpdateService Updates { get; }
@@ -133,7 +186,9 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     {
         foreach (var item in Items)
             item.Refresh(_loc);
+        OnPropertyChanged(nameof(NavToggleTip));
         RefreshVersionTexts();
+        _masking?.RefreshLanguage();
         CurrentPage = CreatePage(SelectedItem); // rebuild so code-generated labels update too
     }
 
@@ -170,14 +225,27 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     // view model is a singleton session: disposing it would cancel an active conversion.
     partial void OnCurrentPageChanged(ObservableObject? oldValue, ObservableObject newValue)
     {
-        if (oldValue is not BatchRenamePageViewModel)
+        if (oldValue is not (BatchRenamePageViewModel or MaskingPageViewModel))
             (oldValue as IDisposable)?.Dispose();
     }
 
-    private ObservableObject CreatePage(NavItem item) =>
-        item.PageType == typeof(BatchRenamePageViewModel)
-            ? _services.GetRequiredService<BatchRenamePageViewModel>()
-            : (ObservableObject)ActivatorUtilities.CreateInstance(_services, item.PageType);
+    private ObservableObject CreatePage(NavItem item)
+    {
+        try
+        {
+            if (item.PageType == typeof(MaskingPageViewModel))
+                return _masking ??= (MaskingPageViewModel)_createPage(item.PageType);
+            var page = _createPage(item.PageType);
+            if (page is ToolbarPageViewModel toolbar)
+                toolbar.CheckPaletteInBackground = true;
+            return page;
+        }
+        catch (Exception ex)
+        {
+            _log.LogError(ex, "Could not open the {Page} page", item.Key);
+            return new ErrorPageViewModel(item.Title);
+        }
+    }
 
     public void Dispose()
     {
@@ -186,7 +254,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         _disposed = true;
         Updates.PropertyChanged -= OnUpdatesChanged;
         _loc.LanguageChanged -= OnLanguageChanged;
-        if (CurrentPage is not BatchRenamePageViewModel)
+        _masking?.Dispose();
+        if (CurrentPage is not (BatchRenamePageViewModel or MaskingPageViewModel))
             (CurrentPage as IDisposable)?.Dispose();
     }
 }

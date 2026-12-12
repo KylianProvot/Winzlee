@@ -71,7 +71,7 @@ internal static class DocumentFonts
 
     internal static IReadOnlyList<string> Referenced(string path)
     {
-        using var zip = ZipFile.OpenRead(path);
+        using var zip = Filee.Engines.Office.OfficePackage.OpenRead(path);
         var embedded = EmbeddedFonts(zip);
         var result = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         long total = 0;

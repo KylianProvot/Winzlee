@@ -3,6 +3,9 @@
 extern alias app;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Headless.XUnit;
 using Filee.Engines.Infrastructure;
 using Filee.Setup.Platform;
 using LocalizationService = app::Filee.App.Services.LocalizationService;
@@ -28,12 +31,16 @@ public partial class SetupTextsTests
         Assert.Equal(LocalizationService.Languages.Select(l => (l.Code, l.NativeName)), SetupTexts.Languages);
         Assert.Contains(SetupTexts.Languages, l => l.Code == "ja");
         Assert.Contains(("ar", "العربية"), SetupTexts.Languages);
+        Assert.Contains(("fa", "فارسی"), SetupTexts.Languages);
         Assert.Contains(("tr", "Türkçe"), SetupTexts.Languages);
         Assert.Equal("Kur", new SetupTexts("tr")["installer.install"]);
     }
 
     [Theory]
     [InlineData("tr", "en-US", "tr")]
+    [InlineData("mn", "en-US", "mn")]
+    [InlineData("auto", "mn-MN", "mn")]
+    [InlineData(null, "mni", "en")]
     [InlineData("TR", "en-US", "tr")]
     [InlineData("auto", "tr-TR", "tr")]
     [InlineData(null, "tr-CY", "tr")]
@@ -42,6 +49,9 @@ public partial class SetupTextsTests
     [InlineData("ar-IQ", "en-US", "ar")]
     [InlineData("AR_sa", "en-US", "ar")]
     [InlineData("auto", "ar-IQ", "ar")]
+    [InlineData("fa-IR", "en-US", "fa")]
+    [InlineData("FA_ir", "en-US", "fa")]
+    [InlineData("auto", "fa-IR", "fa")]
     [InlineData("zhcn", "en-US", "zh-CN")]
     [InlineData("ZH-cn", "en-US", "zh-CN")]
     [InlineData("auto", "ko-KR", "ko")]
@@ -68,7 +78,16 @@ public partial class SetupTextsTests
     [InlineData("de", "en-US", "de")]
     [InlineData("auto", "de-AT", "de")]
     [InlineData("auto", "de-CH", "de")]
-    [InlineData("xx", "it-IT", "en")]
+    [InlineData("auto", "it-IT", "it")]
+    [InlineData("it", "en-US", "it")]
+    [InlineData("auto", "id-ID", "id")]
+    [InlineData("id", "en-US", "id")]
+    [InlineData(null, "idu-NG", "en")]
+    [InlineData("auto", "vi-VN", "vi")]
+    [InlineData("vi", "en-US", "vi")]
+    [InlineData(null, "vin-TZ", "en")]
+    [InlineData(null, "itl-RU", "en")]
+    [InlineData("xx", "sv-SE", "en")]
     [InlineData("klingon", "pl-PL", "pl")]
     [InlineData("auto", "pt-BR", "pt-BR")]
     [InlineData("auto", "pt-PT", "pt-PT")]
@@ -88,6 +107,8 @@ public partial class SetupTextsTests
     [InlineData("pt_BR", "en-US", "pt-BR")]
     [InlineData("ptbr", "en-US", "pt-BR")]
     [InlineData("ptpt", "en-US", "pt-PT")]
+    [InlineData(null, "bn-BD", "bn-BD")]
+    [InlineData(null, "bn", "bn-BD")]
     public void Languages_resolve_like_the_app_and_like_inno_setup(string? setting, string windows, string expected) =>
         Assert.Equal(expected, SetupTexts.Resolve(setting, () => windows));
 
@@ -104,6 +125,74 @@ public partial class SetupTextsTests
         texts.SetLanguage("en");
         Assert.Equal(1, changed);
         Assert.Equal("Install", texts["installer.install"]);
+    }
+
+    [AvaloniaFact]
+    public void Publishing_a_language_switch_raises_one_resource_change()
+    {
+        var app = Application.Current!;
+        Assert.IsType<ResourceDictionary>(app.Resources); // Setup publishes to this dictionary in ApplyLook.
+        var resources = new ResourceDictionary();
+        resources["unrelated"] = "kept";
+        var texts = new SetupTexts("en");
+        texts.Publish(resources);
+        app.Resources.MergedDictionaries.Add(resources);
+        var changes = 0;
+        void Count(object? sender, ResourcesChangedEventArgs e) => changes++;
+        app.ResourcesChanged += Count;
+        try
+        {
+            texts.SetLanguage("ko");
+            texts.Publish(resources);
+
+            Assert.Equal(1, changes);
+            Assert.True(resources.TryGetResource("installer.install", null, out var install));
+            Assert.Equal(texts["installer.install"], install);
+            Assert.NotEqual("Install", install);
+            Assert.True(resources.TryGetResource("general.language", null, out var language));
+            Assert.Equal(texts["general.language"], language);
+            Assert.Equal("kept", resources["unrelated"]);
+        }
+        finally
+        {
+            app.ResourcesChanged -= Count;
+            app.Resources.MergedDictionaries.Remove(resources);
+        }
+    }
+
+    [AvaloniaFact]
+    public void A_language_switch_through_apply_look_shows_the_new_texts()
+    {
+        var app = Application.Current!;
+        var texts = new SetupTexts("en");
+        App.ApplyLook(app, texts);
+        var block = new TextBlock();
+        block.Bind(TextBlock.TextProperty, block.GetResourceObservable("installer.install"));
+        var window = new Window { Content = block };
+        window.Show();
+        var changes = 0;
+        void Count(object? sender, ResourcesChangedEventArgs e) => changes++;
+        try
+        {
+            Assert.Equal("Install", block.Text);
+
+            app.ResourcesChanged += Count;
+            texts.SetLanguage("ko");
+
+            var korean = new SetupTexts("ko")["installer.install"];
+            Assert.True(app.TryGetResource("installer.install", null, out var install));
+            Assert.Equal(korean, install);
+            Assert.Equal(korean, block.Text);
+            // The texts are one change; the font and the flow direction add a few more. None of them grows with the
+            // number of keys (one change per key was over a thousand).
+            Assert.InRange(changes, 1, 10);
+        }
+        finally
+        {
+            window.Close();
+            app.ResourcesChanged -= Count;
+            texts.SetLanguage("en");
+        }
     }
 
     [Fact]
@@ -138,8 +227,8 @@ public partial class SetupTextsTests
     public void Setup_looks_for_downloaded_engines_where_the_app_puts_them()
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), "The installer uses Windows settings and engine paths.");
-        Assert.Equal(EngineEnvironment.DownloadRoot, SetupPaths.Real().EnginesFolder);
-        Assert.Equal(Filee.Core.Settings.UserDataStore.DefaultDirectory, SetupPaths.Real().SettingsFolder);
+        Assert.Equal(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Winzlee", "engines"), SetupPaths.Real().EnginesFolder);
+        Assert.Equal(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Winzlee"), SetupPaths.Real().SettingsFolder);
     }
 
     [GeneratedRegex(@"\{DynamicResource ([\w.]+)\}")]

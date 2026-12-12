@@ -20,11 +20,17 @@ internal static class AppLanguages
         ("hi", "हिन्दी"),
         ("ru", "Русский"),
         ("ar", "العربية"),
+        ("fa", "فارسی"),
         ("pt-PT", "Português (Portugal)"),
         ("pt-BR", "Português (Brasil)"),
         ("fr", "Français"),
         ("ne", "नेपाली"),
         ("th", "ไทย"),
+        ("it", "Italiano"),
+        ("id", "Bahasa Indonesia"),
+        ("vi", "Tiếng Việt"),
+        ("bn-BD", "বাংলা (বাংলাদেশ)"),
+        ("mn", "Монгол"),
     ];
 
     /// <summary>Shared Portuguese region policy for the app and Setup, including legacy Inno language codes.</summary>

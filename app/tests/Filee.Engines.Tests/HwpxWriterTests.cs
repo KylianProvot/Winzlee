@@ -2,6 +2,7 @@
 // Output is checked structurally, read back with Unhwp and rendered with rhwp. DOCX has its own tests
 // (DocxToHwpxTests) because it is read without Pandoc.
 
+using System.IO.Compression;
 using System.Text;
 using Filee.Core.Conversion;
 using Filee.Core.Presets;
@@ -57,6 +58,28 @@ public class HwpxWriterTests(EngineFixture fx) : IClassFixture<EngineFixture>
         return job.Outputs.Single();
     }
 
+    [Theory]
+    [InlineData(0x41u)]
+    [InlineData(0x40u)]
+    public async Task Markdown_dds_picture_keeps_its_colours_in_hwpx(uint flags)
+    {
+        var dir = fx.NewFolder();
+        byte[] pixels = [.. Enumerable.Repeat<byte[]>([255, 0, 0, 255], 16).SelectMany(p => p)];
+        File.WriteAllBytes(Path.Combine(dir, "red.dds"), ImageFormatTests.Dds(flags, 0xFF, 0xFF00, 0xFF0000, 0xFF000000, pixels));
+        var md = Path.Combine(dir, "document.md");
+        await File.WriteAllTextAsync(md, "![red](red.dds)", TestContext.Current.CancellationToken);
+
+        var hwpx = await ConvertAsync(md);
+
+        using var zip = ZipFile.OpenRead(hwpx);
+        using var stream = Assert.Single(zip.Entries, e => e.FullName.StartsWith("BinData/", StringComparison.Ordinal)
+            && e.FullName.EndsWith(".png", StringComparison.Ordinal)).Open();
+        using var image = new MagickImage(stream);
+        Assert.Equal(MagickFormat.Png, image.Format);
+        Assert.Equal((4u, 4u), (image.Width, image.Height));
+        Assert.Equal(pixels.Where((_, i) => i % 4 != 3).ToArray(), image.GetPixels().ToByteArray(PixelMapping.RGB));
+    }
+
     [Fact]
     public async Task Markdown_becomes_a_valid_hwpx_that_other_readers_understand()
     {
@@ -78,6 +101,20 @@ public class HwpxWriterTests(EngineFixture fx) : IClassFixture<EngineFixture>
         var footnote = Xml(hwpx).Descendants(Hp + "footNote").Single();
         Assert.Contains("각주 내용입니다", footnote.Value);
         RenderWithRhwp(fx, hwpx, "hwpx-from-markdown");
+    }
+
+    [Fact]
+    public async Task Spaces_are_as_wide_as_the_font_makes_them()
+    {
+        // 한글's default (and rhwp's) is half a character, twice Calibri's space: lines wrapped early (issue #510).
+        var dir = fx.NewFolder();
+        var txt = Path.Combine(dir, "spaces.txt");
+        await File.WriteAllTextAsync(txt, "two words", TestContext.Current.CancellationToken);
+
+        var shapes = Xml(await ConvertAsync(txt), "Contents/header.xml").Descendants(Hh + "charPr").ToList();
+
+        Assert.NotEmpty(shapes);
+        Assert.All(shapes, shape => Assert.Equal("1", (string?)shape.Attribute("useFontSpace")));
     }
 
     [Fact]
@@ -205,4 +242,24 @@ public class HwpxWriterTests(EngineFixture fx) : IClassFixture<EngineFixture>
     [Fact]
     public void Hangul_is_measured_wider_than_latin_text() =>
         Assert.True(HwpxWriter.TextWidth("가나다", 1000) > HwpxWriter.TextWidth("abc", 1000) * 1.5);
+
+    [Fact]
+    public void A_write_that_fails_leaves_no_temporary_file()
+    {
+        // A picture another program holds open when the package is written: the write fails, and leaves nothing.
+        var dir = fx.NewFolder();
+        var picture = Path.Combine(dir, "locked.png");
+        using (var image = new MagickImage(MagickColors.Red, 2, 2))
+            image.Write(picture, MagickFormat.Png);
+        var paragraph = new HParagraph();
+        paragraph.Inlines.Add(new HImage(picture) { Width = 1000, Height = 1000 });
+        var section = new HSection();
+        section.Blocks.Add(paragraph);
+        var document = new HDocument();
+        document.Sections.Add(section);
+
+        using (new FileStream(picture, FileMode.Open, FileAccess.Read, FileShare.None))
+            Assert.ThrowsAny<IOException>(() => HwpxWriter.Write(document, Path.Combine(dir, "report.hwpx")));
+        Assert.Equal([picture], Directory.GetFiles(dir));
+    }
 }

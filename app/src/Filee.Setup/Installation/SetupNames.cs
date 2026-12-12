@@ -15,6 +15,7 @@ public static class SetupNames
     public const string MachineEnvironmentKey = @"SYSTEM\CurrentControlSet\Control\Session Manager\Environment";
     public const string UserEnvironmentKey = "Environment";
 
+    public const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
     public const string AppName = "Winzlee";
     public const string Publisher = "Kylian Provot";
     public const string AppExe = "Winzlee.exe";

@@ -1,0 +1,55 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:Filee.App.ViewModels.Pages"
+             xmlns:c="using:Filee.App.Controls"
+             x:Class="Filee.App.Views.Pages.MaskingPage"
+             x:DataType="vm:MaskingPageViewModel">
+  <UserControl.KeyBindings>
+    <KeyBinding Gesture="Ctrl+Z" Command="{Binding UndoCommand}" />
+    <KeyBinding Gesture="Ctrl+Y" Command="{Binding RedoCommand}" />
+  </UserControl.KeyBindings>
+  <StackPanel Spacing="14" DragDrop.AllowDrop="True" x:Name="DropArea">
+    <TextBlock Classes="muted" Text="{DynamicResource masking.description}" TextWrapping="Wrap" />
+    <WrapPanel>
+      <Button Content="{DynamicResource masking.open}" Click="ChooseImage" IsEnabled="{Binding !Busy}" Margin="0,0,8,6" />
+      <Button Content="{DynamicResource masking.undo}" Command="{Binding UndoCommand}" IsEnabled="{Binding CanUndo}" Margin="0,0,8,6" />
+      <Button Content="{DynamicResource masking.redo}" Command="{Binding RedoCommand}" IsEnabled="{Binding CanRedo}" Margin="0,0,8,6" />
+      <Button x:Name="ExportButton" Classes="accent" Content="{DynamicResource masking.export}" Click="Export"
+              IsEnabled="{Binding CanExport}" Margin="0,0,8,6" />
+    </WrapPanel>
+    <Border Classes="card" Padding="18" IsVisible="{Binding !HasImage}" Background="{DynamicResource SurfaceAltBrush}">
+      <TextBlock Text="{DynamicResource masking.drop}" TextWrapping="Wrap" />
+    </Border>
+    <Grid IsVisible="{Binding HasImage}" ColumnDefinitions="*,190" ColumnSpacing="12">
+      <Grid RowDefinitions="Auto,*" RowSpacing="7">
+        <TextBlock Text="{Binding FileName}" TextTrimming="CharacterEllipsis" Classes="caption"/>
+        <Border Grid.Row="1" Classes="card" Padding="6" Background="{DynamicResource SurfaceAltBrush}">
+          <c:MaskingCanvas x:Name="Picture" Height="432" ClipToBounds="True"
+                           AutomationProperties.Name="{DynamicResource masking.preview}" />
+        </Border>
+      </Grid>
+      <StackPanel Grid.Column="1" Spacing="9" IsEnabled="{Binding CanEdit}">
+        <ToggleButton IsChecked="{Binding SelectMode}" Content="{DynamicResource masking.select}" />
+        <ComboBox HorizontalAlignment="Stretch" ItemsSource="{Binding ToolChoices}" SelectedValueBinding="{Binding Value}"
+                  SelectedValue="{Binding Tool, Mode=TwoWay}" IsEnabled="{Binding !SelectMode}"
+                  AutomationProperties.Name="{DynamicResource masking.tool}">
+          <ComboBox.ItemTemplate><DataTemplate><TextBlock Text="{Binding Label}" /></DataTemplate></ComboBox.ItemTemplate>
+        </ComboBox>
+        <DockPanel>
+          <TextBlock DockPanel.Dock="Right" Text="{Binding Strength}" />
+          <TextBlock Text="{Binding StrengthLabel}" TextWrapping="Wrap" Margin="0,0,5,0"/>
+        </DockPanel>
+        <Slider x:Name="StrengthSlider" Minimum="1" Maximum="100" TickFrequency="1" IsSnapToTickEnabled="True"
+                Value="{Binding Strength, Mode=TwoWay}" AutomationProperties.Name="{Binding StrengthLabel}" />
+        <ColorPicker IsVisible="{Binding UsesColor}" Color="{Binding Ink, Mode=TwoWay}" IsAlphaEnabled="False"
+                     IsAlphaVisible="False" AutomationProperties.Name="{DynamicResource masking.color}" />
+        <StackPanel IsVisible="{Binding HasSelection}" Spacing="7">
+          <Button Command="{Binding ApplyCommand}" Content="{DynamicResource masking.apply}" />
+          <Button Command="{Binding RemoveCommand}" Content="{DynamicResource masking.remove}" />
+        </StackPanel>
+        <TextBlock Text="{DynamicResource masking.edit_hint}" TextWrapping="Wrap" Classes="caption" IsVisible="{Binding SelectMode}" />
+      </StackPanel>
+    </Grid>
+    <TextBlock Text="{Binding Status}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" Classes="caption" />
+  </StackPanel>
+</UserControl>

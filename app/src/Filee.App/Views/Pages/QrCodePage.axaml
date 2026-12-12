@@ -1,0 +1,34 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="Filee.App.Views.Pages.QrCodePage">
+  <StackPanel Spacing="12" Margin="0,12">
+    <TextBlock Classes="caption" Text="{DynamicResource tools.qr_description}" TextWrapping="Wrap" />
+    <TextBox x:Name="QrInput" PlaceholderText="{DynamicResource tools.qr_input}" AcceptsReturn="True" TextWrapping="Wrap" Height="84" MaxLength="3000" />
+    <WrapPanel ItemSpacing="10" LineSpacing="8">
+      <StackPanel Spacing="4">
+        <TextBlock Text="{DynamicResource tools.qr_size}" />
+        <TextBox x:Name="QrSize" AutomationProperties.Name="{DynamicResource tools.qr_size}" Text="512" MaxLength="4" Width="110" />
+      </StackPanel>
+      <StackPanel Spacing="4">
+        <TextBlock Text="{DynamicResource tools.qr_foreground}" />
+        <TextBox x:Name="QrForeground" Text="#000000" Width="110" />
+      </StackPanel>
+      <StackPanel Spacing="4">
+        <TextBlock Text="{DynamicResource tools.qr_background}" />
+        <TextBox x:Name="QrBackground" Text="#FFFFFF" Width="110" />
+      </StackPanel>
+      <StackPanel Spacing="4">
+        <TextBlock Text="{DynamicResource tools.qr_border}" />
+        <TextBox x:Name="QrBorder" AutomationProperties.Name="{DynamicResource tools.qr_border}" Text="0" MaxLength="2" Width="110" />
+      </StackPanel>
+    </WrapPanel>
+    <WrapPanel ItemSpacing="8" LineSpacing="8">
+      <Button Content="{DynamicResource tools.qr_logo}" Click="PickLogo" />
+      <Button x:Name="RemoveLogoButton" Content="{DynamicResource tools.qr_remove_logo}" Click="RemoveLogo" IsEnabled="False" />
+      <Button Classes="accent" Content="{DynamicResource tools.qr_preview}" Click="GenerateQr" />
+      <Button Content="{DynamicResource tools.qr_export}" Click="SaveQr" />
+    </WrapPanel>
+    <TextBlock x:Name="QrStatus" TextWrapping="Wrap" />
+    <Image x:Name="QrPreview" Width="260" Height="260" HorizontalAlignment="Left" />
+  </StackPanel>
+</UserControl>

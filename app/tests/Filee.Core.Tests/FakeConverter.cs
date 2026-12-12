@@ -23,6 +23,12 @@ internal sealed class FakeConverter(string id, params ConversionEdge[] edges) : 
     /// <summary>The picture folder is taken from the allocator (MarkdownPictures) rather than just written (Pandoc).</summary>
     public bool ReservesPictureFolder { get; set; } = true;
 
+    /// <summary>What output i holds, instead of the input name and target (to make outputs of given sizes).</summary>
+    public Func<int, string>? Content { get; set; }
+
+    /// <summary>Returns a folder at the output's name instead of writing a file (a folder of video frames).</summary>
+    public bool OutputIsFolder { get; set; }
+
     /// <summary>Thrown instead of converting, when set.</summary>
     public Exception? Failure { get; set; }
 
@@ -52,7 +58,13 @@ internal sealed class FakeConverter(string id, params ConversionEdge[] edges) : 
             var path = step.Output.Allocate(step.To, OutputsPerInput > 1 ? $"_p{i + 1}" : null);
             if (path is null)
                 continue;
-            File.WriteAllText(path, $"{Path.GetFileName(step.InputPath)}→{step.To} by {id}");
+            if (OutputIsFolder)
+            {
+                Directory.CreateDirectory(path);
+                written.Add(path);
+                continue;
+            }
+            File.WriteAllText(path, Content?.Invoke(i) ?? $"{Path.GetFileName(step.InputPath)}→{step.To} by {id}");
             written.Add(path);
             if (PictureFolder)
             {
@@ -127,9 +139,17 @@ internal sealed class FakeRecorder(string id, params ConversionEdge[] edges) : I
 internal sealed class FakeMerger : IPdfMerger
 {
     public List<string> Inputs { get; } = [];
+    public List<PdfMergeInput> MergeInputs { get; } = [];
+    public bool? SourceBookmarks { get; private set; }
+    public PdfMergePaper? Paper { get; private set; }
 
-    public Task MergeAsync(IReadOnlyList<string> inputPaths, string outputPath, CancellationToken cancellationToken)
+    public Task MergeAsync(IReadOnlyList<PdfMergeInput> inputs, string outputPath, bool sourceBookmarks, PdfMergePaper? paper,
+        CancellationToken cancellationToken)
     {
+        MergeInputs.AddRange(inputs);
+        SourceBookmarks = sourceBookmarks;
+        Paper = paper;
+        var inputPaths = inputs.Select(input => input.PdfPath).ToList();
         Inputs.AddRange(inputPaths);
         File.WriteAllText(outputPath, string.Join("|", inputPaths.Select(Path.GetFileName)));
         return Task.CompletedTask;
@@ -180,6 +200,8 @@ internal sealed class FakeJoiner : IMediaJoiner
     /// <summary>Called when the join starts, before anything is written.</summary>
     public Action? Joining { get; set; }
 
+    public int? OutputLength { get; set; }
+
     public Task JoinAsync(IReadOnlyList<string> inputPaths, string outputPath, string format, Filee.Core.Presets.Preset preset,
         string workDirectory, IProgress<double>? progress, CancellationToken cancellationToken)
     {
@@ -187,7 +209,10 @@ internal sealed class FakeJoiner : IMediaJoiner
         if (Throw)
             throw new InvalidOperationException("boom");
         Inputs.AddRange(inputPaths);
-        File.WriteAllText(outputPath, string.Join("|", inputPaths.Select(Path.GetFileName)));
+        if (OutputLength is { } length)
+            File.WriteAllBytes(outputPath, new byte[length]);
+        else
+            File.WriteAllText(outputPath, string.Join("|", inputPaths.Select(Path.GetFileName)));
         return Task.CompletedTask;
     }
 }

@@ -12,6 +12,7 @@ using Filee.Core.Platform;
 using Filee.Core.Presets;
 using Filee.Core.Settings;
 using Filee.Core.Web;
+using Microsoft.Extensions.Logging;
 
 namespace Filee.App.Services;
 
@@ -28,19 +29,29 @@ public sealed class ConversionService
     private readonly ILocalizer _loc;
     private readonly IPlatformServices _platform;
     private readonly WebDownloader _downloader;
+    private readonly ToastLifetime<JobViewModel> _toastLifetime;
+    private readonly HashSet<JobViewModel> _visibleToasts = [];
+    private readonly HashSet<JobViewModel> _feedbackAfterDismiss = [];
+    private readonly ILogger<ConversionService>? _log;
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, JobViewModel> _byId = new();
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, TaskCompletionSource<ConversionJob>> _waiting = new();
 
     /// <summary>Jobs that came from a watch folder: job id → rule id (for the history and for retrying).</summary>
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> _watchJobs = new();
 
-    public ConversionService(JobQueue queue, UserDataStore store, ILocalizer loc, IPlatformServices platform, WebDownloader downloader)
+    /// <summary>Jobs whose results go on the clipboard when they finish (the clipboard shortcut).</summary>
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> _clipboardJobs = new();
+
+    public ConversionService(JobQueue queue, UserDataStore store, ILocalizer loc, IPlatformServices platform, WebDownloader downloader,
+        ILogger<ConversionService>? log = null)
     {
+        _log = log;
         _queue = queue;
         _store = store;
         _loc = loc;
         _platform = platform;
         _downloader = downloader;
+        _toastLifetime = new ToastLifetime<JobViewModel>(Remove, (action, delay) => ScheduleToastDismissal(action, delay));
         _queue.JobUpdated += OnJobUpdated;
         _queue.JobFinished += OnJobFinished;
     }
@@ -48,7 +59,7 @@ public sealed class ConversionService
     /// <summary>All jobs that are running or finished recently, newest first. UI thread only.</summary>
     public ObservableCollection<JobViewModel> Jobs { get; } = [];
 
-    /// <summary>The subset shown in the toast window. UI thread only.</summary>
+    /// <summary>Requested toast cards, including those waiting for screen space. UI thread only.</summary>
     public ObservableCollection<JobViewModel> ToastJobs { get; } = [];
 
     /// <summary>HatchZip work runs in the same bottom-right toast as normal conversions.</summary>
@@ -100,6 +111,8 @@ public sealed class ConversionService
             job.Dispose();
     }
 
+    internal Func<Action, TimeSpan, IDisposable> ScheduleToastDismissal { get; set; } =
+        (action, delay) => DispatcherTimer.RunOnce(action, delay);
 
     /// <summary>
     /// Raised once (UI thread) when the user has had a few successful conversions and the toast has gone: time to
@@ -115,30 +128,68 @@ public sealed class ConversionService
     /// The browser drop <paramref name="files"/> stand for: the job saves them first, into the folder Settings ›
     /// General names for files from a browser. The job owns it from now on (disposed here when nothing starts).
     /// </param>
+    /// <param name="toClipboard">The results go on the clipboard when the job has finished (the clipboard shortcut).</param>
     /// <returns>The job's view model, or null when there was nothing to convert.</returns>
-    public JobViewModel? Start(IReadOnlyList<string> files, Preset preset, bool showInToast = true, WebDrop? web = null)
+    public JobViewModel? Start(IReadOnlyList<string> files, Preset preset, bool showInToast = true, WebDrop? web = null,
+        bool toClipboard = false)
     {
-        if (files.Count == 0 || preset.IsGroup || preset.IsTool)
+        if (files.Count == 0 || preset.IsGroup || preset.IsTool && !preset.IsCopyToFolder || preset.IsCopyToFolder && preset.Output.AskEveryTime)
         {
             web?.Dispose();
             return null;
         }
         // A preset on "Default" saves where Settings > General says (read now, so a changed default applies at once).
         preset = _store.Settings.WithDefaultOutput(preset);
+        if (preset.Translate.Enabled && string.IsNullOrWhiteSpace(preset.Translate.Model) && !string.IsNullOrWhiteSpace(_store.Settings.PreferredOllamaModel))
+        {
+            preset = preset.Clone();
+            preset.Translate.Model = _store.Settings.PreferredOllamaModel;
+        }
         WebDropFetcher? fetcher = null;
         if (web is not null)
         {
-            fetcher = web.CreateFetcher(BrowserDropOptions(), _downloader);
+            var options = BrowserDropOptions();
+            if (preset.IsCopyToFolder)
+                options = options with { SaveOnlyConverted = true };
+            else if (web.SaveOnlyConverted is { } only)
+                options = options with { SaveOnlyConverted = only };
+            fetcher = web.CreateFetcher(options, _downloader);
             // "Next to the source" is the download folder, also when the original is only kept until converted.
             preset = fetcher.Apply(preset);
         }
-        var job = _queue.Enqueue(files, preset, _loc.DisplayName(preset), fetcher);
+        var folders = files.Where(Directory.Exists).ToHashSet(Filee.Core.Platform.FileSystemPaths.Comparer);
+        var job = _queue.Enqueue(files, preset, _loc.DisplayName(preset), fetcher, folders);
+        if (toClipboard)
+        {
+            _clipboardJobs[job.Id] = 0;
+            // It may have finished already (nothing to convert): OnJobFinished found no mark then.
+            if (job.State is not (JobState.Queued or JobState.Running) && _clipboardJobs.TryRemove(job.Id, out _))
+                Dispatcher.UIThread.Post(() => CopyResults(job));
+        }
         var vm = new JobViewModel(job, _loc, _platform, Remove, RetryFailed);
         _byId[job.Id] = vm;
         Jobs.Insert(0, vm);
         if (showInToast)
             ToastJobs.Insert(0, vm);
         return vm;
+    }
+
+    /// <summary>The existing save picker, before creating a job; cancellation releases browser data.</summary>
+    internal async Task<JobViewModel?> AskThenStartAsync(IReadOnlyList<string> files, Preset preset, WebDrop? web,
+        Func<Preset, bool, Task<Preset?>> choose, bool toClipboard = false)
+    {
+        try
+        {
+            var running = _store.Settings.WithDefaultOutput(preset);
+            var one = AskedLocation.MakesOneResult(running, files.Count)
+                && !(running.IsCopyToFolder && Directory.Exists(files[0]));
+            if (await choose(running, one) is not { } asked)
+                return null;
+            var job = Start(files, asked, web: web, toClipboard: toClipboard);
+            web = null;
+            return job;
+        }
+        finally { web?.Dispose(); }
     }
 
     /// <summary>
@@ -173,9 +224,10 @@ public sealed class ConversionService
     }
 
     /// <summary>
-    /// Saves a browser drop's files for a tool (the crop overlay), which needs them on disk before anything else
-    /// happens: always into the download folder, as the tool shows and keeps working on the original. Files that can't
-    /// be saved are left out (<paramref name="failed"/> hears why). The drop is done afterwards.
+    /// Saves a browser drop's files for a tool (the crop overlay) or the Home page's list, which need them on disk before
+    /// anything else happens: always into the download folder, as the tool shows and keeps working on the original, and
+    /// the list's conversions save next to them. Files that can't be saved are left out (<paramref name="failed"/> hears
+    /// why). The drop is done afterwards.
     /// </summary>
     public async Task<IReadOnlyList<string>> SaveBrowserFilesAsync(WebDrop web, Action<string, Exception> failed)
     {
@@ -207,7 +259,7 @@ public sealed class ConversionService
     {
         var settings = _store.Settings.BrowserDrops;
         var folder = string.IsNullOrWhiteSpace(settings.Folder) ? _platform.DownloadsFolder : settings.Folder.Trim();
-        return new WebDropOptions(folder, settings.SaveOnlyConverted);
+        return new WebDropOptions(folder, settings.SaveOnlyConverted, AllowLocalNetwork: false);
     }
 
     /// <summary>True when a source file (or folder) is still where it was.</summary>
@@ -252,7 +304,19 @@ public sealed class ConversionService
     public void ShowInToast(JobViewModel vm)
     {
         if (Jobs.Contains(vm) && !ToastJobs.Contains(vm))
+        {
+            // A completed donut-ring job may already have a cleanup timer; queueing it pauses that timer.
+            _toastLifetime.SetVisible(vm, false);
             ToastJobs.Insert(0, vm);
+        }
+    }
+
+    /// <summary>The toast reports real layout visibility; waiting and hidden cards spend no dismissal time.</summary>
+    internal void SetToastVisible(JobViewModel vm, bool visible)
+    {
+        if (visible) _visibleToasts.Add(vm);
+        else _visibleToasts.Remove(vm);
+        _toastLifetime.SetVisible(vm, visible);
     }
 
     private void OnJobUpdated(object? sender, ConversionJob job)
@@ -265,20 +329,48 @@ public sealed class ConversionService
     private void OnJobFinished(object? sender, ConversionJob job)
     {
         var entry = HistoryEntry.From(job);
+        if (string.IsNullOrWhiteSpace(job.Preset.Name) && job.Preset.NameKey is { } key && _loc[key] == job.PresetDisplayName)
+            entry.PresetNameKey = key;
         entry.WatchRuleId = _watchJobs.GetValueOrDefault(job.Id);
         _store.AddHistory(entry);
         if (_waiting.TryGetValue(job.Id, out var waiting))
             waiting.TrySetResult(job);
+        var toClipboard = _clipboardJobs.TryRemove(job.Id, out _);
         Dispatcher.UIThread.Post(() =>
         {
+            if (toClipboard)
+                CopyResults(job);
             if (!_byId.TryGetValue(job.Id, out var vm))
                 return;
             vm.Refresh();
             var keep = vm.HasErrors ? KeepErrors : KeepSuccess;
-            DispatcherTimer.RunOnce(() => Remove(vm), keep);
+            _toastLifetime.Finished(vm, keep, _visibleToasts.Contains(vm) || !ToastJobs.Contains(vm));
             if (!vm.HasErrors && CountSuccess(job))
-                DispatcherTimer.RunOnce(() => FeedbackDue?.Invoke(this, EventArgs.Empty), keep + TimeSpan.FromSeconds(1));
+                _feedbackAfterDismiss.Add(vm);
         });
+    }
+
+    /// <summary>
+    /// Puts what a clipboard shortcut's job made on the clipboard, in place of what it was made from. A cancelled job,
+    /// or one that made nothing, leaves the clipboard alone. A partly failed job still puts its outputs on the
+    /// clipboard; the log carries the failed count, so it shows why fewer files are pasted than were copied. UI thread.
+    /// </summary>
+    internal void CopyResults(ConversionJob job)
+    {
+        if (job.State == JobState.Cancelled)
+            return;
+        var failed = job.Files.Count(f => f.State == FileState.Failed);
+        var outputs = job.Outputs.Where(File.Exists).Distinct(StringComparer.Ordinal).ToList();
+        if (outputs.Count == 0)
+        {
+            if (failed > 0)
+                _log?.LogInformation("The clipboard job made nothing to put on the clipboard; {Failed} file(s) failed", failed);
+            return;
+        }
+        if (!_platform.CopyToClipboard(outputs))
+            _log?.LogWarning("Could not put {Count} converted file(s) on the clipboard; {Failed} file(s) failed", outputs.Count, failed);
+        else
+            _log?.LogInformation("Put {Count} converted file(s) on the clipboard; {Failed} file(s) failed", outputs.Count, failed);
     }
 
     /// <summary>Counts a fully successful conversion; true when the feedback card is due now (only once).</summary>
@@ -295,9 +387,14 @@ public sealed class ConversionService
 
     private void Remove(JobViewModel vm)
     {
+        _toastLifetime.Forget(vm);
+        _visibleToasts.Remove(vm);
         Jobs.Remove(vm);
         ToastJobs.Remove(vm);
         _byId.TryRemove(vm.Job.Id, out _);
         _watchJobs.TryRemove(vm.Job.Id, out _);
+        _clipboardJobs.TryRemove(vm.Job.Id, out _);
+        if (_feedbackAfterDismiss.Remove(vm))
+            DispatcherTimer.RunOnce(() => FeedbackDue?.Invoke(this, EventArgs.Empty), TimeSpan.FromSeconds(1));
     }
 }

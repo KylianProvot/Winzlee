@@ -1,0 +1,43 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:Filee.App.ViewModels.Pages"
+             x:Class="Filee.App.Views.Pages.MetadataPage"
+             x:DataType="vm:MetadataPageViewModel">
+  <StackPanel Spacing="12">
+    <TextBlock Classes="h1" Text="{DynamicResource preset.metadata}" />
+    <TextBlock Classes="caption" Text="{DynamicResource metadata.inspect.description}" TextWrapping="Wrap" />
+    <Border x:Name="DropArea" Classes="card" Padding="14" DragDrop.AllowDrop="True">
+      <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+        <StackPanel Spacing="5" VerticalAlignment="Center">
+          <TextBlock FontWeight="SemiBold" Text="{Binding FileName}"
+                     IsVisible="{Binding FileName, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" TextWrapping="Wrap" />
+          <TextBlock Classes="caption" Text="{DynamicResource metadata.inspect.drop}" TextWrapping="Wrap" />
+        </StackPanel>
+        <Button Grid.Column="1" Content="{DynamicResource metadata.inspect.choose}" Click="ChooseFile" VerticalAlignment="Center" />
+      </Grid>
+    </Border>
+    <ProgressBar IsIndeterminate="True" IsVisible="{Binding IsReading}" />
+    <TextBox Text="{Binding SearchText}" PlaceholderText="{DynamicResource metadata.inspect.search}"
+             AutomationProperties.Name="{DynamicResource metadata.inspect.search}" />
+    <ListBox ItemsSource="{Binding Rows}" MinHeight="130" MaxHeight="390"
+             ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+      <ListBox.ItemTemplate>
+        <DataTemplate x:DataType="vm:MetadataInspectionRow">
+          <Grid ColumnDefinitions="2*,3*" ColumnSpacing="10" Margin="4,4">
+            <StackPanel Spacing="2">
+              <TextBlock Text="{Binding Name}" FontWeight="SemiBold" TextWrapping="Wrap" />
+              <TextBlock Classes="caption" Text="{Binding Group}" TextWrapping="Wrap" />
+            </StackPanel>
+            <SelectableTextBlock Grid.Column="1" Text="{Binding Value}" TextWrapping="Wrap" VerticalAlignment="Center" />
+          </Grid>
+        </DataTemplate>
+      </ListBox.ItemTemplate>
+    </ListBox>
+    <TextBlock Text="{Binding Status}" TextWrapping="Wrap" Classes="caption" />
+    <WrapPanel ItemSpacing="8" LineSpacing="8">
+      <Button Classes="accent" Content="{DynamicResource metadata.inspect.modify}" IsEnabled="{Binding CanModify}" Click="Modify" />
+      <Button Content="{DynamicResource metadata.inspect.remove}" IsEnabled="{Binding CanRemove}" Click="Remove" />
+      <Button Content="{DynamicResource metadata.inspect.install}" IsVisible="{Binding NeedsExifTool}" Click="InstallExifTool" />
+    </WrapPanel>
+  </StackPanel>
+</UserControl>

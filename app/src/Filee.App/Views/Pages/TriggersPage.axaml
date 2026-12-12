@@ -18,13 +18,6 @@
       </StackPanel>
     </DockPanel>
 
-    <Border Classes="card" IsVisible="{Binding IsWindows}">
-      <StackPanel Spacing="6">
-        <TextBlock Classes="label" Text="{DynamicResource triggers.primary_heading}" />
-        <TextBlock Classes="muted" TextWrapping="Wrap" Text="{DynamicResource triggers.primary_description}" />
-      </StackPanel>
-    </Border>
-
     <StackPanel Spacing="8">
       <TextBlock Classes="muted" TextWrapping="Wrap" Text="{Binding PlatformNotice}"
                  IsVisible="{Binding PlatformNotice, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
@@ -36,7 +29,6 @@
                 IsVisible="{Binding IsMacOS}" Margin="0,0,8,0" />
         <Button Content="{DynamicResource triggers.retry_hook}" Command="{Binding RetryHookCommand}" IsVisible="{Binding CanRetryHook}" />
       </WrapPanel>
-      <TextBlock Classes="caption" TextWrapping="Wrap" Text="{DynamicResource triggers.retry_explain}" IsVisible="{Binding CanRetryHook}" />
     </StackPanel>
 
     <ItemsControl ItemsSource="{Binding Gestures}">
@@ -47,27 +39,27 @@
       </ItemsControl.ItemsPanel>
       <ItemsControl.ItemTemplate>
         <DataTemplate x:DataType="vm:TriggerGestureViewModel">
-          <Border Classes="card">
-            <StackPanel Spacing="14">
-              <!-- Header: on/off, summary, remove -->
-              <DockPanel>
-                <Button DockPanel.Dock="Right" Classes="icon"
-                        Command="{Binding $parent[ItemsControl].((vm:TriggersPageViewModel)DataContext).RemoveCommand}"
-                        CommandParameter="{Binding}" ToolTip.Tip="{DynamicResource triggers.remove}" AutomationProperties.Name="{DynamicResource triggers.remove}">
-                  <PathIcon Width="15" Height="15" Data="{StaticResource Icon.Delete}" />
-                </Button>
-                <ToggleSwitch DockPanel.Dock="Left" IsChecked="{Binding Enabled}" OnContent="" OffContent="" Margin="0,0,8,0"
-                              AutomationProperties.Name="{Binding Summary}" />
-                <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                  <Border Classes="badge ok" VerticalAlignment="Center">
-                    <TextBlock Text="{Binding Summary}" FontWeight="SemiBold" Foreground="{DynamicResource AccentStrongBrush}" />
-                  </Border>
-                  <TextBlock Classes="caption" VerticalAlignment="Center" Text="{DynamicResource triggers.default_label}"
-                             IsVisible="{Binding IsDefaultShortcut}" />
-                </StackPanel>
-              </DockPanel>
+          <StackPanel Spacing="8">
 
-              <Grid ColumnDefinitions="*,16,*" RowDefinitions="Auto,14,Auto">
+            <Border Classes="card">
+              <StackPanel Spacing="14">
+                <!-- Header: on/off, summary, remove -->
+                <DockPanel>
+                  <Button DockPanel.Dock="Right" Classes="icon danger"
+                          Command="{Binding $parent[ItemsControl].((vm:TriggersPageViewModel)DataContext).RemoveCommand}"
+                          CommandParameter="{Binding}" ToolTip.Tip="{DynamicResource triggers.remove}" AutomationProperties.Name="{DynamicResource triggers.remove}">
+                    <PathIcon Width="15" Height="15" Data="{StaticResource Icon.Delete}" />
+                  </Button>
+                  <ToggleSwitch DockPanel.Dock="Left" IsChecked="{Binding Enabled}" OnContent="" OffContent="" Margin="0,0,8,0"
+                                AutomationProperties.Name="{Binding Summary}" />
+                  <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                    <Border Classes="badge ok" VerticalAlignment="Center" HorizontalAlignment="Left">
+                      <TextBlock Text="{Binding Summary}" FontWeight="SemiBold" Foreground="{DynamicResource AccentStrongBrush}" />
+                    </Border>
+                  </StackPanel>
+                </DockPanel>
+
+              <Grid ColumnDefinitions="*,16,*" RowDefinitions="Auto,14,Auto,14,Auto">
                 <StackPanel>
                   <TextBlock Classes="label" Text="{DynamicResource triggers.kind}" />
                   <ComboBox ItemsSource="{Binding Kinds}" SelectedItem="{Binding Kind}" HorizontalAlignment="Stretch" AutomationProperties.Name="{DynamicResource triggers.kind}" />
@@ -82,7 +74,7 @@
                   <WrapPanel>
                     <ToggleButton Content="Ctrl" IsChecked="{Binding Ctrl}" Margin="0,0,6,6" />
                     <ToggleButton Content="Alt" IsChecked="{Binding Alt}" Margin="0,0,6,6" />
-                    <ToggleButton Content="{DynamicResource triggers.modifier.shift}" IsChecked="{Binding Shift}" Margin="0,0,6,6" />
+                    <ToggleButton Content="Shift" IsChecked="{Binding Shift}" Margin="0,0,6,6" />
                     <ToggleButton Content="{Binding MetaLabel}" IsChecked="{Binding Meta}" Margin="0,0,6,6" />
                   </WrapPanel>
                 </StackPanel>
@@ -104,11 +96,30 @@
                           <TextBlock Text="{Binding RecordLabel}" />
                         </StackPanel>
                       </ToggleButton>
-                      <Button Classes="ghost" Content="{DynamicResource triggers.clear}" Command="{Binding ClearKeyCommand}" />
+                      <Button Classes="ghost danger" Content="{DynamicResource triggers.clear}" Command="{Binding ClearKeyCommand}" />
                     </StackPanel>
                   </StackPanel>
                 </StackPanel>
+
+                <!-- Which face the donut opens on: a second gesture with other modifiers opens the back (#195) -->
+                <StackPanel Grid.Row="4">
+                  <TextBlock Classes="label" Text="{DynamicResource triggers.face}" />
+                  <ComboBox ItemsSource="{Binding Faces}" SelectedItem="{Binding Face}" HorizontalAlignment="Stretch" AutomationProperties.Name="{DynamicResource triggers.face}" />
+                </StackPanel>
+                <TextBlock Grid.Row="4" Grid.Column="2" Classes="caption" TextWrapping="Wrap" VerticalAlignment="Bottom"
+                           Text="{DynamicResource triggers.face_note}" />
               </Grid>
+
+              <!-- Clipboard shortcut: converts the files or the picture on the clipboard and puts the results back -->
+              <DockPanel IsVisible="{Binding UsesClipboard}">
+                <ToggleSwitch DockPanel.Dock="Right" OnContent="{x:Null}" OffContent="{x:Null}" MinWidth="0" Margin="12,0,0,0"
+                              VerticalAlignment="Center" IsChecked="{Binding Clipboard}"
+                              AutomationProperties.Name="{DynamicResource triggers.clipboard}" />
+                <StackPanel Spacing="2">
+                  <TextBlock Text="{DynamicResource triggers.clipboard}" TextWrapping="Wrap" />
+                  <TextBlock Classes="caption" Text="{DynamicResource triggers.clipboard_note}" TextWrapping="Wrap" />
+                </StackPanel>
+              </DockPanel>
 
               <StackPanel IsVisible="{Binding UsesThreshold}">
                 <DockPanel>
@@ -128,6 +139,7 @@
               </StackPanel>
             </StackPanel>
           </Border>
+          </StackPanel>
         </DataTemplate>
       </ItemsControl.ItemTemplate>
     </ItemsControl>
@@ -149,7 +161,7 @@
             </StackPanel>
           </ToggleButton>
           <Button Classes="ghost" Content="{DynamicResource triggers.flip_reset}" Command="{Binding ResetKeyCommand}" />
-          <Button Classes="ghost" Content="{DynamicResource triggers.clear}" Command="{Binding ClearKeyCommand}" />
+          <Button Classes="ghost danger" Content="{DynamicResource triggers.clear}" Command="{Binding ClearKeyCommand}" />
         </StackPanel>
         <TextBlock Classes="caption danger" TextWrapping="Wrap" Text="{Binding Error}"
                    IsVisible="{Binding Error, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
@@ -177,7 +189,7 @@
           <Button.Flyout>
             <Flyout Placement="BottomEdgeAlignedLeft">
               <StackPanel Spacing="8" Width="280">
-                <TextBox Text="{Binding RunningSearch}" PlaceholderText="{DynamicResource common.search}">
+                <TextBox Text="{Binding RunningSearch}" Watermark="{DynamicResource common.search}">
                   <TextBox.InnerLeftContent>
                     <PathIcon Width="14" Height="14" Margin="10,0,0,0" Data="{StaticResource Icon.Search}" Foreground="{DynamicResource TextSecondaryBrush}" />
                   </TextBox.InnerLeftContent>

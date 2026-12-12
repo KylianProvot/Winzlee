@@ -69,6 +69,39 @@ public class ImageEditToolTests
     }
 
     [Fact]
+    public void A_width_and_height_is_kept_in_the_tool_with_its_unit_and_survives_saving()
+    {
+        var tool = Tool();
+        var image = tool.Image.Clone();
+        image.CustomSize = new CustomImageSize { Width = 413, Height = 531, Unit = SizeUnit.Centimetres, Dpi = 300 };
+        ImageEditTool.Remember(tool, "jpg", image);
+        image.CustomSize.Width = 1; // the tool has its own copy
+
+        Assert.Equal((413, SizeUnit.Centimetres, 300), (tool.Image.CustomSize!.Width, tool.Image.CustomSize.Unit, tool.Image.CustomSize.Dpi));
+        var clone = tool.Image.Clone().CustomSize!;
+        Assert.Equal((SizeUnit.Centimetres, 300), (clone.Unit, clone.Dpi));
+
+        var json = JsonSerializer.Serialize(new List<Preset> { tool }, FileeJsonContext.Default.ListPreset);
+        var read = JsonSerializer.Deserialize(json, FileeJsonContext.Default.ListPreset)!.Single().Image.CustomSize!;
+        Assert.Equal((413, 531, SizeUnit.Centimetres, 300), (read.Width, read.Height, read.Unit, read.Dpi));
+
+        // A unit a later version adds reads as pixels, instead of the whole presets file failing to read.
+        var later = json.Replace("\"Centimetres\"", "\"Points\"", StringComparison.Ordinal);
+        Assert.Equal(SizeUnit.Pixels, JsonSerializer.Deserialize(later, FileeJsonContext.Default.ListPreset)!.Single().Image.CustomSize!.Unit);
+    }
+
+    [Theory]
+    [InlineData(3.5, SizeUnit.Centimetres, 300, 413)]
+    [InlineData(45, SizeUnit.Millimetres, 300, 531)]
+    [InlineData(2, SizeUnit.Inches, 300, 600)]
+    [InlineData(640, SizeUnit.Pixels, 300, 640)]
+    public void A_printed_size_is_turned_into_pixels_and_back(double value, SizeUnit unit, int dpi, int pixels)
+    {
+        Assert.Equal(pixels, CustomImageSize.ToPixels(value, unit, dpi));
+        Assert.Equal(value, CustomImageSize.FromPixels(pixels, unit, dpi), 1);
+    }
+
+    [Fact]
     public void A_picture_keeps_its_format_where_it_can_be_written_else_becomes_png()
     {
         var magick = new FakeConverter("magick", new ConversionEdge("png", "png"), new ConversionEdge("jpg", "jpg"),
@@ -100,14 +133,14 @@ public class ImageEditToolTests
     // ───────────────────────── Settings schema 51 ─────────────────────────
 
     [Fact]
-    public void A_new_library_has_the_tool_after_crop_and_on_the_images_donut_after_half_size()
+    public void A_new_library_has_the_tool_after_crop_and_behind_the_images_donut_after_half_size()
     {
         var presets = BuiltInData.CreatePresets();
         var edit = presets.Single(p => p.Id == "tool-image-edit");
         Assert.Equal("tool-crop", presets[presets.IndexOf(edit) - 1].Id);
         var images = BuiltInData.CreateProfiles().Single(p => p.Id == "images");
-        Assert.Equal("tool-image-edit", images.PresetIds[images.PresetIds.IndexOf("half-size") + 1]);
-        Assert.DoesNotContain("tool-image-edit", images.BackPresetIds!);
+        Assert.Equal("tool-image-edit", images.BackPresetIds![images.BackPresetIds.IndexOf("half-size") + 1]);
+        Assert.DoesNotContain("tool-image-edit", images.PresetIds);
         Assert.InRange(images.PresetIds.Count, 1, ToolbarProfile.MaxSlices);
     }
 
@@ -116,7 +149,7 @@ public class ImageEditToolTests
     {
         var presets = BuiltInData.CreatePresets();
         presets.RemoveAll(p => p.Id == "tool-image-edit");
-        var profiles = BuiltInData.CreateProfiles();
+        var profiles = BuiltInData.ProfilesSchema58();
         var images = profiles.Single(p => p.Id == "images");
         images.PresetIds.Remove("tool-image-edit");
 
@@ -124,18 +157,18 @@ public class ImageEditToolTests
 
         Assert.Equal(BuiltInData.CreatePresets().Select(p => p.Id), presets.Select(p => p.Id));
         Assert.True(presets.Single(p => p.Id == "tool-image-edit").IsImageEditTool);
-        Assert.Equal(BuiltInData.CreateProfiles().Single(p => p.Id == "images").PresetIds, images.PresetIds);
+        Assert.Equal(BuiltInData.ProfilesSchema58().Single(p => p.Id == "images").PresetIds, images.PresetIds);
         Assert.False(SettingsMigrations.ApplyToLibrary(50, presets, profiles)); // once only
 
         // A front laid out by the user (without "Half size"), a full one, or the tool already on the back, stays as it is.
-        var own = BuiltInData.CreateProfiles();
+        var own = BuiltInData.ProfilesSchema58();
         var ownFront = own.Single(p => p.Id == "images").PresetIds;
         ownFront.Clear();
         ownFront.AddRange(["to-webp", "to-png"]);
         SettingsMigrations.ApplyToLibrary(50, BuiltInData.CreatePresets(), own);
         Assert.Equal(["to-webp", "to-png"], ownFront);
 
-        var full = BuiltInData.CreateProfiles();
+        var full = BuiltInData.ProfilesSchema58();
         var fullFront = full.Single(p => p.Id == "images").PresetIds;
         fullFront.Remove("tool-image-edit");
         while (fullFront.Count < ToolbarProfile.MaxSlices)
@@ -144,7 +177,7 @@ public class ImageEditToolTests
         SettingsMigrations.ApplyToLibrary(50, BuiltInData.CreatePresets(), full);
         Assert.Equal(before, fullFront);
 
-        var back = BuiltInData.CreateProfiles();
+        var back = BuiltInData.ProfilesSchema58();
         var backImages = back.Single(p => p.Id == "images");
         backImages.PresetIds.Remove("tool-image-edit");
         backImages.BackPresetIds![^1] = "tool-image-edit";
@@ -163,7 +196,7 @@ public class ImageEditToolTests
         edit.TargetFormat = "ico";
         Assert.True(edit.IsCropTool);
 
-        Assert.True(SettingsMigrations.ApplyToLibrary(50, presets, BuiltInData.CreateProfiles()));
+        Assert.True(SettingsMigrations.ApplyToLibrary(50, presets, BuiltInData.ProfilesSchema58()));
 
         Assert.True(edit.IsImageEditTool);
         Assert.Equal(("Icons", "ico"), (edit.Name, edit.TargetFormat));

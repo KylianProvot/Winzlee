@@ -8,6 +8,7 @@ using System.Runtime.Versioning;
 using System.Text.RegularExpressions;
 using System.Xml.Linq;
 using Filee.App.Services;
+using Filee.Core.Platform;
 using Filee.Platform.Windows;
 
 namespace Filee.App.Tests;
@@ -50,6 +51,9 @@ public class ExplorerMenuTests
         Assert.Contains("OID.2.25.311729368913984317654407730594956997722=1", (string?)identity.Attribute("Publisher"));
         Assert.Equal(ExplorerMenuPackage.ManifestVersion.ToString(4), (string?)identity.Attribute("Version"));
         Assert.Equal("x64", (string?)identity.Attribute("ProcessorArchitecture"));
+        Assert.Equal("arm64", (string?)XDocument.Parse(ExplorerMenuPackage.CreateManifest("arm64")).Root!
+            .Element(F + "Identity")!.Attribute("ProcessorArchitecture"));
+        Assert.Throws<ArgumentOutOfRangeException>(() => ExplorerMenuPackage.CreateManifest("x86"));
         Assert.Equal("true", (string?)manifest.Element(F + "Properties")!.Element(Uap10 + "AllowExternalContent"));
         Assert.Equal("10.0.22000.0", (string?)manifest.Descendants(F + "TargetDeviceFamily").Single().Attribute("MinVersion"));
 
@@ -127,6 +131,30 @@ public class ExplorerMenuTests
         if (ExplorerMenuRegistration.Find() is { } package)
             Assert.False(string.IsNullOrEmpty(package.ExternalLocation), package.FullName);
         _ = ExplorerMenuRegistration.GetState(BuiltFolder);
+    }
+
+    [Fact]
+    public void A_package_of_the_other_architecture_is_outdated_and_replaced()
+    {
+        // Setup switches an install between x64 and ARM64 in place: same folder, same package version.
+        const string folder = @"C:\Program Files\Filee";
+        var version = ExplorerMenuPackage.ManifestVersion;
+        var x64 = new ExplorerMenuRegistration.RegisteredPackage($"Filee.ExplorerMenu_{version}_x64__c73vxh346rtay", version, folder, "x64");
+        var arm64 = x64 with { FullName = $"Filee.ExplorerMenu_{version}_arm64__c73vxh346rtay", Architecture = "arm64" };
+
+        Assert.Equal(ModernContextMenuState.On, ExplorerMenuRegistration.StateOf(x64, folder, "x64"));
+        Assert.Equal(ModernContextMenuState.On, ExplorerMenuRegistration.StateOf(arm64, folder, "arm64"));
+        Assert.Equal(ModernContextMenuState.Outdated, ExplorerMenuRegistration.StateOf(x64, folder, "arm64"));
+        Assert.Equal(ModernContextMenuState.Outdated, ExplorerMenuRegistration.StateOf(arm64, folder, "x64"));
+        Assert.Equal(ModernContextMenuState.Outdated, ExplorerMenuRegistration.StateOf(x64, @"D:\Other\Filee", "x64"));
+        Assert.Equal(ModernContextMenuState.Off, ExplorerMenuRegistration.StateOf(null, folder, "x64"));
+        Assert.True(ExplorerMenuRegistration.IsOtherArchitecture(x64, "arm64"));
+        Assert.False(ExplorerMenuRegistration.IsOtherArchitecture(arm64, "ARM64"));
+        Assert.Equal(RuntimeInformation.ProcessArchitecture == Architecture.Arm64 ? "arm64" : "x64", ExplorerMenuRegistration.BuildArchitecture);
+
+        var replace = ExplorerMenuRegistration.BuildAddScript(@"C:\Program Files\Filee\FileeExplorerMenu.msix", folder, @"C:\Temp\err.txt", removeFirst: true);
+        Assert.Matches(@"Get-AppxPackage -Name 'Winzlee\.ExplorerMenu' \| Remove-AppxPackage; Add-AppxPackage ", replace);
+        Assert.DoesNotContain("Remove-AppxPackage", ExplorerMenuRegistration.BuildAddScript(@"C:\a.msix", folder, @"C:\Temp\err.txt"));
     }
 
     [Fact]
@@ -221,7 +249,10 @@ public class ExplorerMenuTests
         Assert.NotNull(zip.GetEntry("[Content_Types].xml"));
         Assert.NotNull(zip.GetEntry(ExplorerMenuPackage.LogoPath.Replace('\\', '/')));
         using var stream = zip.GetEntry("AppxManifest.xml")!.Open();
-        Assert.True(XNode.DeepEquals(XDocument.Parse(ExplorerMenuPackage.CreateManifest()).Root, XDocument.Load(stream).Root),
+        var built = XDocument.Load(stream).Root!;
+        // Built for x64 or, with -Architecture arm64, for ARM64 (CreateManifest rejects any other).
+        var architecture = (string)built.Element(F + "Identity")!.Attribute("ProcessorArchitecture")!;
+        Assert.True(XNode.DeepEquals(XDocument.Parse(ExplorerMenuPackage.CreateManifest(architecture)).Root, built),
             "The package is stale: run build/build-explorer-menu.ps1 again.");
     }
 
@@ -229,8 +260,8 @@ public class ExplorerMenuTests
     public void Native_dll_serves_the_explorer_command_in_process()
     {
         var dll = Path.Combine(BuiltFolder, ExplorerMenuPackage.DllFileName);
-        Assert.SkipUnless(OperatingSystem.IsWindows() && RuntimeInformation.ProcessArchitecture == Architecture.X64 && File.Exists(dll),
-            "Run build/build-explorer-menu.ps1 first (x64 Windows).");
+        Assert.SkipUnless(OperatingSystem.IsWindows() && File.Exists(dll) && DllArchitecture(dll) == RuntimeInformation.ProcessArchitecture,
+            "Run build/build-explorer-menu.ps1 first (-Architecture arm64 on Windows on ARM).");
 
         using var command = NativeCommand.Create(dll);
         // The title comes from the file the app writes into its data folder; without it the English default is used.
@@ -252,6 +283,20 @@ public class ExplorerMenuTests
             File.Delete(file);
             Directory.Delete(folder);
         }
+    }
+
+    /// <summary>The machine a PE file is built for (its COFF header), or null for any other than x64 and ARM64.</summary>
+    private static Architecture? DllArchitecture(string path)
+    {
+        using var reader = new BinaryReader(File.OpenRead(path));
+        reader.BaseStream.Position = 0x3C;
+        reader.BaseStream.Position = reader.ReadInt32() + 4;
+        return reader.ReadUInt16() switch
+        {
+            0x8664 => Architecture.X64,
+            0xAA64 => Architecture.Arm64,
+            _ => null,
+        };
     }
 
     /// <summary>Calls FileeExplorerMenu.dll through its exports and the raw IExplorerCommand vtable.</summary>

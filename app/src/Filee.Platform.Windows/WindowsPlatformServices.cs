@@ -41,6 +41,7 @@ public sealed class WindowsPlatformServices : IPlatformServices
         "Q-Dir",
         "FreeCommander",
         "FPilot",         // File Pilot (#633)
+        "xplorer2_64",    // xplorer² (#1424)
     };
 
     public void RaiseTopmost(nint windowHandle)
@@ -141,7 +142,7 @@ public sealed class WindowsPlatformServices : IPlatformServices
             });
         }
         catch (Exception ex) when (ex is COMException or InvalidOperationException or InvalidCastException
-                                       or Microsoft.CSharp.RuntimeBinder.RuntimeBinderException)
+                                       or Microsoft.CSharp.RuntimeBinder.RuntimeBinderException or MissingMemberException)
         {
             // No Explorer desktop (another shell, Explorer restarting): nothing selected to read.
             return [];
@@ -195,6 +196,8 @@ public sealed class WindowsPlatformServices : IPlatformServices
                 }
                 catch (COMException) { }
                 catch (Microsoft.CSharp.RuntimeBinder.RuntimeBinderException) { } // e.g. Internet Explorer windows
+                // "Could not get dispatch ID for HWND (error: 0x8000FFFF)": a shell window that answers no names (#606).
+                catch (MissingMemberException) { }
                 found.Add(window);
                 entries.Add(new ShellWindowEntry(topLevel, tab));
             }
@@ -213,9 +216,11 @@ public sealed class WindowsPlatformServices : IPlatformServices
                 }
                 catch (COMException) { }
                 catch (Microsoft.CSharp.RuntimeBinder.RuntimeBinderException) { } // e.g. Internet Explorer windows
+                // The same for Document (#606).
+                catch (MissingMemberException) { }
             }
         }
-        catch (COMException)
+        catch (Exception ex) when (ex is COMException or Microsoft.CSharp.RuntimeBinder.RuntimeBinderException or MissingMemberException)
         {
         }
         finally
@@ -349,8 +354,8 @@ public sealed class WindowsPlatformServices : IPlatformServices
         using var verb = Registry.CurrentUser.CreateSubKey(ContextMenuKey);
         verb.SetValue("MUIVerb", label);
         verb.SetValue("Icon", $"\"{executablePath}\",0");
-        // "Player": Explorer invokes the verb once per selected file; the running instance
-        // collects the calls (see SingleInstance / --convert handling in the app).
+        // "Player": Explorer invokes the verb once per selected file, and offers it for up to 100 files instead of 15;
+        // the running instance makes one request of the calls (see SelectionLaunches).
         verb.SetValue("MultiSelectModel", "Player");
         using var command = verb.CreateSubKey("command");
         command.SetValue(null, $"\"{executablePath}\" --convert \"%1\"");

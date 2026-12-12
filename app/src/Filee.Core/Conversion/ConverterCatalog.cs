@@ -1,5 +1,7 @@
 // Holds every registered converter, caches their availability and builds route planners.
 
+using System.Collections.Concurrent;
+
 namespace Filee.Core.Conversion;
 
 /// <summary>Registry of all converters plus the user's engine priority.</summary>
@@ -10,6 +12,7 @@ public sealed class ConverterCatalog
     private int _generation;
     private readonly Lock _statusLock = new();
     private IReadOnlyList<string> _priority = [];
+    private volatile ConcurrentDictionary<string, Lazy<RoutePlanner>> _planners = new();
 
     public ConverterCatalog(IEnumerable<IConverter> converters) => _all = converters.ToList();
 
@@ -28,14 +31,15 @@ public sealed class ConverterCatalog
         get => _priority;
         set
         {
-            _priority = value;
+            _priority = value.ToArray();
+            _planners = new();
             Changed?.Invoke(this, EventArgs.Empty);
         }
     }
 
     /// <summary>Converters ordered by priority (for display in settings).</summary>
     public IReadOnlyList<IConverter> Ordered =>
-        _all.OrderBy(c => PriorityIndex(c)).ThenBy(c => _all.ToList().IndexOf(c)).ToList();
+        _all.OrderBy(c => PriorityIndex(c, _priority)).ToList();
 
     /// <summary>Cached availability of a converter.</summary>
     public EngineStatus StatusOf(IConverter converter) => Statuses()[converter.Id];
@@ -45,6 +49,7 @@ public sealed class ConverterCatalog
     {
         Interlocked.Increment(ref _generation);
         _statusCache = null;
+        _planners = new();
         Changed?.Invoke(this, EventArgs.Empty);
     }
 
@@ -53,7 +58,7 @@ public sealed class ConverterCatalog
     /// program to read its version). A caller that needs a status meanwhile waits for this check instead of starting
     /// its own.
     /// </summary>
-    public Task CheckInBackgroundAsync() => Task.Run(() => Statuses());
+    public Task CheckInBackgroundAsync() => Task.Run(() => CreateCachedPlanner([]));
 
     /// <summary>
     /// The statuses, checked once and shared between threads. A <see cref="Refresh"/> during a check makes it check
@@ -81,22 +86,45 @@ public sealed class ConverterCatalog
     }
 
     /// <summary>Creates a planner over the currently available converters.</summary>
-    public RoutePlanner CreatePlanner() =>
-        new(_all.Where(c => StatusOf(c).IsAvailable), c => Math.Min(PriorityIndex(c), 9));
+    public RoutePlanner CreatePlanner() => CreatePlanner([]);
 
     /// <summary>
     /// Creates a planner that also treats the engines in <paramref name="assumeInstalled"/> as available, to tell
     /// which conversions an optional engine download would enable.
     /// </summary>
-    public RoutePlanner CreatePlanner(IReadOnlyCollection<string> assumeInstalled) =>
-        new(_all.Where(c => StatusOf(c).IsAvailable || assumeInstalled.Contains(c.Id)), c => Math.Min(PriorityIndex(c), 9));
-
-    private int PriorityIndex(IConverter c)
+    public RoutePlanner CreatePlanner(IReadOnlyCollection<string> assumeInstalled)
     {
-        for (var i = 0; i < _priority.Count; i++)
-            if (string.Equals(_priority[i], c.Id, StringComparison.OrdinalIgnoreCase))
+        var (available, priority) = PlannerInputs(assumeInstalled);
+        return BuildPlanner(available, priority);
+    }
+
+    /// <summary>
+    /// Reuses a route graph for the palette. The palette invalidates its results when <see cref="Changed"/> is raised.
+    /// Callers that need to read the current edges immediately use <see cref="CreatePlanner()"/>.
+    /// </summary>
+    public RoutePlanner CreateCachedPlanner(IReadOnlyCollection<string> assumeInstalled)
+    {
+        var planners = _planners;
+        var (available, priority) = PlannerInputs(assumeInstalled);
+        var key = string.Join('\0', available.Select(c => c.Id));
+        return planners.GetOrAdd(key, _ => new Lazy<RoutePlanner>(() => BuildPlanner(available, priority))).Value;
+    }
+
+    private (IConverter[] Available, IReadOnlyList<string> Priority) PlannerInputs(IReadOnlyCollection<string> assumeInstalled)
+    {
+        var statuses = Statuses();
+        return (_all.Where(c => statuses[c.Id].IsAvailable || assumeInstalled.Contains(c.Id)).ToArray(), _priority);
+    }
+
+    private static RoutePlanner BuildPlanner(IConverter[] available, IReadOnlyList<string> priority) =>
+        new(available, c => Math.Min(PriorityIndex(c, priority), 9));
+
+    private static int PriorityIndex(IConverter c, IReadOnlyList<string> priority)
+    {
+        for (var i = 0; i < priority.Count; i++)
+            if (string.Equals(priority[i], c.Id, StringComparison.OrdinalIgnoreCase))
                 return i;
-        return _priority.Count;
+        return priority.Count;
     }
 
     private static EngineStatus SafeStatus(IConverter c)

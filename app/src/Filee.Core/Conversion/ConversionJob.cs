@@ -32,12 +32,18 @@ public sealed class FileResult
     /// until it has been saved, then where it was saved.
     /// </summary>
     public required string SourcePath { get; set; }
+
+    /// <summary>Identified once by drop/CLI input handling; format lookup itself never touches the filesystem.</summary>
+    public bool IsFolder { get; init; }
     public FileState State { get; set; } = FileState.Pending;
     public double Progress { get; set; }
     public List<string> Outputs { get; } = [];
 
     /// <summary>Localization key of the error (e.g. <c>error.no_route</c>), if any.</summary>
     public string? ErrorKey { get; set; }
+
+    /// <summary>The actual request whose initial route planning failed, or null for other failures.</summary>
+    public RouteRequest? FailedRoute { get; set; }
 
     /// <summary>The job's fetcher saves this source first (a file from a browser).</summary>
     public bool NeedsFetch { get; init; }
@@ -63,6 +69,15 @@ public sealed class FileResult
     /// <summary>The system's own words after <see cref="NoticeReasonKey"/> (not localized), or null.</summary>
     public string? NoticeDetail { get; set; }
 
+    /// <summary>
+    /// A picture it became stayed under the preset's minimum size (#662). Apart from <see cref="NoticeKey"/>, which a
+    /// later note (the original kept or copied) replaces: both are shown.
+    /// </summary>
+    public bool UnderMinimumSize { get; set; }
+
+    /// <summary>There is a note to show: <see cref="NoticeKey"/>, <see cref="UnderMinimumSize"/> or both.</summary>
+    public bool HasNotice => NoticeKey is not null || UnderMinimumSize;
+
     /// <summary>"Replace the original" sent the source to the Recycle Bin / Trash (its path may now hold the result).</summary>
     public bool OriginalInTrash { get; set; }
 
@@ -73,20 +88,30 @@ public sealed class FileResult
     public IReadOnlyList<string> MissingFonts { get; set; } = [];
 }
 
+/// <summary>The source, target and constraints of a route planning request.</summary>
+public sealed record RouteRequest(string Source, string Target, bool Frames = false, bool Shaping = false,
+    bool MotionPhoto = false, bool LivePhoto = false, bool Ocr = false, bool Translate = false, bool Metadata = false, bool Upscale = false);
+
 /// <summary>A batch of files converted with one preset.</summary>
 public sealed class ConversionJob
 {
     private readonly CancellationTokenSource _cts = new();
 
     /// <param name="fetcher">Saves sources that aren't files yet before they are converted (files from a browser).</param>
-    public ConversionJob(IReadOnlyList<string> sources, Preset preset, string presetDisplayName, ISourceFetcher? fetcher = null)
+    public ConversionJob(IReadOnlyList<string> sources, Preset preset, string presetDisplayName, ISourceFetcher? fetcher = null,
+        IReadOnlySet<string>? folderSources = null)
     {
         // A Shapefile's .dbf, .shx, .prj, ... dropped with its .shp are part of it, not files to convert on their own.
-        sources = Formats.CompanionFiles.WithoutCompanions(sources);
+        if (!preset.IsCopyToFolder)
+        {
+            var mainFiles = Formats.CompanionFiles.WithoutCompanions(sources.Where(s => folderSources?.Contains(s) != true).ToList())
+                .ToHashSet(Platform.FileSystemPaths.Comparer);
+            sources = sources.Where(s => folderSources?.Contains(s) == true || mainFiles.Contains(s)).ToList();
+        }
         Preset = preset.Clone(); // later edits of the preset must not affect a running job
         PresetDisplayName = presetDisplayName;
         Fetcher = fetcher;
-        Files = sources.Select(s => new FileResult { SourcePath = s, NeedsFetch = fetcher?.Fetches(s) ?? false }).ToList();
+        Files = sources.Select(s => new FileResult { SourcePath = s, IsFolder = folderSources?.Contains(s) == true, NeedsFetch = fetcher?.Fetches(s) ?? false }).ToList();
     }
 
     public string Id { get; } = Guid.NewGuid().ToString("N")[..10];

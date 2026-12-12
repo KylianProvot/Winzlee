@@ -20,6 +20,7 @@ public partial class TriggersPage : UserControl
         // for itself, and on Space's release it clicked, which switched recording off and kept the old shortcut.
         AddHandler(KeyDownEvent, OnRecorderKeyDown, RoutingStrategies.Tunnel);
         AddHandler(KeyUpEvent, OnRecorderKeyUp, RoutingStrategies.Tunnel);
+        DetachedFromVisualTree += (_, _) => _recordedKey = null;
     }
 
     /// <summary>

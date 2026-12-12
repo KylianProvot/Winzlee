@@ -19,14 +19,13 @@ public sealed class GestureDetector
     private IReadOnlyList<TriggerGesture> _gestures = [];
     private Armed? _armed;
     private bool _dragActive;
-    private TriggerGesture? _clickArmed;
-    private bool _clickPressConsumed;
-    private int _clickX, _clickY;
+    private bool _consumeRightClick;
+    private bool _pressed; // a press came in and its release hasn't: what a late-modifier drag goes by, not the move's mask
     private bool _lateRejected; // no late-modifier drag for this press: its scope failed, or a hold already fired
     private int _lastX, _lastY;
 
     /// <summary>A press that may still become a drag, a hold, or both until one of them happens.</summary>
-    private sealed record Armed(TriggerGesture? Drag, TriggerGesture? Hold, int X, int Y, long Token);
+    private sealed record Armed(TriggerGesture? Drag, TriggerGesture? Hold, TriggerGesture? Click, int X, int Y, long Token);
 
     /// <summary>
     /// Decides whether a gesture may start at a screen point (scope / excluded apps / own windows).
@@ -43,8 +42,8 @@ public sealed class GestureDetector
     public event Action<TriggerGesture, int, int>? DragStarted;
     public event Action<int, int>? DragEnded;
     public event Action<TriggerGesture, int, int>? HoldTriggered;
-    public event Action<TriggerGesture, int, int>? ClickTriggered;
     public event Action<TriggerGesture, int, int>? KeyChordTriggered;
+    public event Action<TriggerGesture, int, int>? ClickTriggered;
 
     /// <summary>Raised when a hold gesture is armed; the owner must call <see cref="HoldElapsed"/> after the delay.</summary>
     public event Action<long, int>? HoldTimerRequested;
@@ -55,12 +54,9 @@ public sealed class GestureDetector
         {
             _gestures = gestures.Where(g => g.Enabled).Select(g => g.Clone()).ToList();
             _armed = null;
-            _clickArmed = null;
-            _clickPressConsumed = false;
         }
     }
 
-    /// <returns>True when the press should be swallowed by a synchronous Windows hook.</returns>
     public bool MouseDown(TriggerMouseButton button, int x, int y, ModifierKeys modifiers)
     {
         TriggerGesture? holdGesture = null;
@@ -71,33 +67,23 @@ public sealed class GestureDetector
             _lastX = x;
             _lastY = y;
             _armed = null;
-            _clickArmed = null;
-            _clickPressConsumed = false;
+            _pressed = true;
+            _consumeRightClick = false;
             _lateRejected = false;
             if (Paused)
                 return false;
-
-            // Only the configured exact modifier + mouse-button combination is intercepted.
-            // The Explorer selection is opened on release; mouse-down is suppressed so Explorer
-            // cannot show its own context menu before Winzlee opens the donut.
-            var click = FirstInScope(TriggerKind.Click, button, modifiers, x, y);
-            if (click is not null)
-            {
-                _clickArmed = click;
-                _clickPressConsumed = true;
-                (_clickX, _clickY) = (x, y);
-                return true;
-            }
 
             // A drag and a hold may share the button and modifiers (#450): both are armed, and what the pointer does
             // next decides between them.
             var drag = FirstInScope(TriggerKind.Drag, button, modifiers, x, y);
             holdGesture = FirstInScope(TriggerKind.Hold, button, modifiers, x, y);
-            if (drag is null && holdGesture is null)
+            var click = FirstInScope(TriggerKind.Click, button, modifiers, x, y);
+            if (drag is null && holdGesture is null && click is null)
                 return false;
 
             token = Environment.TickCount64 ^ (x * 7919L) ^ y;
-            _armed = new Armed(drag, holdGesture, x, y, token);
+            _armed = new Armed(drag, holdGesture, click, x, y, token);
+            consumed = _consumeRightClick = click is not null && button == TriggerMouseButton.Right;
         }
 
         if (holdGesture is not null)
@@ -117,11 +103,6 @@ public sealed class GestureDetector
         {
             _lastX = x;
             _lastY = y;
-            // A real mouse movement cancels the click, but its swallowed down event
-            // still requires us to swallow the matching release.
-            if (_clickArmed is not null && (Math.Abs(x - _clickX) > SystemDragThreshold ||
-                                             Math.Abs(y - _clickY) > SystemDragThreshold))
-                _clickArmed = null;
             fire = _armed is null ? DetectLateModifier(x, y, modifiers, heldButton) : DetectDragPastThreshold(x, y);
             if (fire is not null)
                 _dragActive = true;
@@ -139,28 +120,35 @@ public sealed class GestureDetector
         var armed = _armed!;
         if (armed.Hold is { } hold && Moved(hold, armed, x, y))
             armed = armed with { Hold = null };
+        if (armed.Click is { } click && Moved(click, armed, x, y))
+            armed = armed with { Click = null };
         if (armed.Drag is { } drag && Moved(drag, armed, x, y))
         {
             _armed = null;
             return drag;
         }
-        _armed = armed.Drag is null && armed.Hold is null ? null : armed;
+        _armed = armed.Drag is null && armed.Hold is null && armed.Click is null ? null : armed;
         return null;
     }
 
     private bool Moved(TriggerGesture gesture, Armed armed, int x, int y)
     {
-        var threshold = gesture.DragThreshold > 0 ? gesture.DragThreshold : SystemDragThreshold;
+        var threshold = gesture.Kind == TriggerKind.Click
+            ? Math.Max(24, (gesture.DragThreshold > 0 ? gesture.DragThreshold : SystemDragThreshold) * 4)
+            : (gesture.DragThreshold > 0 ? gesture.DragThreshold : SystemDragThreshold);
         return Math.Abs(x - armed.X) > threshold || Math.Abs(y - armed.Y) > threshold;
     }
 
     /// <summary>
     /// The modifier was pressed after the drag had already started (common in Explorer: start dragging,
     /// then press Ctrl to copy). Treat it like a drag gesture that just passed the threshold. Caller holds the lock.
+    /// Only during a press: on macOS a move right after the release can still report the button held (the hook reads
+    /// the mask of each event from the session's state), and a drag gesture starting then wiped the donut before the
+    /// drop reached it (#784).
     /// </summary>
     private TriggerGesture? DetectLateModifier(int x, int y, ModifierKeys modifiers, TriggerMouseButton heldButton)
     {
-        if (_dragActive || _lateRejected || Paused || heldButton == TriggerMouseButton.None || modifiers == ModifierKeys.None)
+        if (!_pressed || _dragActive || _lateRejected || Paused || heldButton == TriggerMouseButton.None || modifiers == ModifierKeys.None)
             return null;
 
         var late = _gestures.FirstOrDefault(g =>
@@ -173,28 +161,33 @@ public sealed class GestureDetector
         return null;
     }
 
-    /// <returns>True when this release belongs to a swallowed click press.</returns>
     public bool MouseUp(TriggerMouseButton button, int x, int y)
     {
         bool ended, consumed;
-        TriggerGesture? clicked;
+        TriggerGesture? clickFire = null;
+        int clickX = x, clickY = y;
         lock (_lock)
         {
+            consumed = button == TriggerMouseButton.Right && _consumeRightClick;
+            _consumeRightClick = false;
             _lastX = x;
             _lastY = y;
-            clicked = button == TriggerMouseButton.Right ? _clickArmed : null;
-            consumed = button == TriggerMouseButton.Right && _clickPressConsumed;
-            _clickArmed = null;
-            _clickPressConsumed = false;
+            if (_armed is { Click: { } click } armed && (button == TriggerMouseButton.None || click.Button == button))
+            {
+                clickFire = click;
+                clickX = armed.X;
+                clickY = armed.Y;
+            }
             _armed = null;
             ended = _dragActive;
             _dragActive = false;
+            _pressed = false;
             _lateRejected = false;
         }
         if (ended)
             DragEnded?.Invoke(x, y);
-        if (clicked is not null)
-            ClickTriggered?.Invoke(clicked, x, y);
+        if (clickFire is not null)
+            ClickTriggered?.Invoke(clickFire, clickX, clickY);
         return consumed;
     }
 

@@ -80,7 +80,7 @@ public sealed class TriggerScopeTests
         public void RaiseTopmost(nint windowHandle) { }
     }
 
-    [Fact]
+    [Avalonia.Headless.XUnit.AvaloniaFact]
     public void French_gesture_summary_is_localized_and_tracks_edits()
     {
         var loc = new Filee.App.Services.LocalizationService();

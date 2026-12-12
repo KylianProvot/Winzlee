@@ -5,7 +5,10 @@
 // The flip key (Tab unless the user records another in Settings → Shortcuts) and the mouse wheel flip it:
 //   Click mode → the key reaches the focused window (HandleKey), the wheel the donut (OnPointerWheelChanged).
 //   Drag mode  → the window has no keyboard focus during an OS drag: RadialController flips when the global hook
-//                sees the key or the wheel (TriggerService.FlipKeyPressed / FlipWheelTurned).
+//                sees the key or the wheel (TriggerService.FlipKeyPressed / FlipWheelTurned). On macOS the donut takes
+//                key window status without whole-app activation once files are dragged onto it (RadialController.TakeKeyboard),
+//                and the key then reaches the window as in click mode: the hook may not see it while another app holds
+//                Secure Input. On drop or close, key window status is explicitly released (ReleaseKeyWindow / ReturnFocus).
 //
 // The owner swaps Items immediately when FaceSwapping is raised (RadialWindow → RadialViewModel). Old slices are
 // retained for drawing only; hit-testing and drops always use the new face.
@@ -56,6 +59,9 @@ public sealed partial class DonutMenu
     private bool _swapping;           // FaceSwapping is being handled (Items change for the flip, not for new files)
     private Point? _lastExternalAt;   // where a drag from outside was last seen on the donut
     private OldSlice[]? _oldFace;
+
+    /// <summary>The old face's items, kept as one list so its labels are laid out once for the whole flip.</summary>
+    private DonutItem[]? _oldFaceItems;
     private OldGroup? _oldGroup;
     private double[] _oldDelay = [];
     private double[] _newDelay = [];
@@ -85,8 +91,8 @@ public sealed partial class DonutMenu
     public bool FlipWithWheel { get => GetValue(FlipWithWheelProperty); set => SetValue(FlipWithWheelProperty, value); }
 
     /// <summary>
-    /// Drag mode: the global hook flips on the flip key (RadialController), so the window's own key press doesn't flip
-    /// too. macOS can give the donut's window the keyboard during a drag, and one press then flipped twice (#504).
+    /// The global hook flips on the flip key (RadialController: drag mode, while the window doesn't have the keyboard),
+    /// so the window's own key press doesn't flip too; one press flipped twice otherwise (#504).
     /// </summary>
     public bool FlipKeyFromHook { get; set; }
 
@@ -124,6 +130,7 @@ public sealed partial class DonutMenu
     internal bool HasOldFace => _oldFace is not null;
     internal bool HasOldGroupRing => _oldGroup is not null;
     internal int CachedWedgeCount => _wedges.Count;
+    internal int CachedGroupMarkCount => _groupMarks.Count;
 
     private double Progress(bool oldFace, int index)
     {
@@ -142,7 +149,10 @@ public sealed partial class DonutMenu
         var u = Progress(oldFace, index);
         if (oldFace ? u >= 0.5 : u < 0.5)
             return 0;
-        return Math.Max(Math.Abs(Math.Cos(Math.PI * u)), 0.01);
+        // Ease each half to zero velocity at the edge: no minimum-width stripe or
+        // abrupt change of direction as the old face hands over to the new one.
+        var half = oldFace ? 1 - 2 * u : 2 * u - 1;
+        return half * half * (3 - 2 * half);
     }
 
     internal Matrix SliceFlipTransform(bool oldFace, int index)
@@ -153,7 +163,7 @@ public sealed partial class DonutMenu
         var mid = oldFace ? _oldFace![index].Mid : IsEditMode ? _mid[index].Value : DonutGeometry.MidAngle(index, Count);
         var center = Center;
         return Matrix.CreateTranslation(-center.X, -center.Y) * Matrix.CreateRotation(-mid) *
-               Matrix.CreateScale(Math.Max(width, 0.01), 1) * Matrix.CreateRotation(mid) *
+               Matrix.CreateScale(width, 1) * Matrix.CreateRotation(mid) *
                Matrix.CreateTranslation(center.X, center.Y);
     }
 
@@ -212,6 +222,7 @@ public sealed partial class DonutMenu
     private void CaptureOldFace()
     {
         var n = Count;
+        _oldFaceItems = Items!.Take(n).ToArray();
         _oldFace = Enumerable.Range(0, n).Select(i => new OldSlice
         {
             Item = Items![i],
@@ -291,6 +302,7 @@ public sealed partial class DonutMenu
             return true;
         }
         CaptureOldFace();
+        _openClock = double.MaxValue; // The captured outgoing pose owns any unfinished opening.
         BeginWave(incomingOnly: false);
         var pointed = _lastExternalAt is { } drag && HitTest(drag).Kind is DonutHitKind.Segment or DonutHitKind.SubSegment
             ? drag : !_keyboardHold && _lastPointer is { } pointer &&
@@ -334,11 +346,20 @@ public sealed partial class DonutMenu
     {
         if (_flipClock < 0)
             return false;
-        _flipClock += dt;
-        if (_flipClock < FlipDuration)
-            return true;
-        EndFlip();
-        return IsFlipping; // a queued flip started
+        // Consume the remainder on a queued turn instead of losing a frame at the seam.
+        // A single queued turn is the maximum; extra key presses toggle its parity.
+        for (var turn = 0; turn < 2 && IsFlipping; turn++)
+        {
+            var remaining = FlipDuration - _flipClock;
+            if (dt < remaining)
+            {
+                _flipClock += dt;
+                return true;
+            }
+            dt -= remaining;
+            EndFlip();
+        }
+        return IsFlipping;
     }
 
     /// <summary>Ends a running wave on the new face: animations off or frames stalled.</summary>

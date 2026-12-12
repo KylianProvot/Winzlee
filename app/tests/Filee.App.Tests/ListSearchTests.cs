@@ -110,23 +110,10 @@ public class ListSearchTests
     }
 
     [AvaloniaFact]
-    public void Updates_are_set_on_the_about_page()
+    public void A_manual_update_check_is_available_on_the_about_page()
     {
         TestServices.EnsureInitialized("en");
-        var store = AppHost.Get<UserDataStore>();
-        var before = store.Settings.CheckForUpdates;
-        try
-        {
-            using var about = new AboutPageViewModel(AppHost.Get<Filee.Core.Localization.ILocalizer>(), store, AppHost.Get<UpdateService>());
-            Assert.Equal(before, about.CheckForUpdates);
-            about.CheckForUpdates = !before;
-            Assert.Equal(!before, store.Settings.CheckForUpdates);
-            Assert.True(about.CheckNowCommand.CanExecute(null));
-        }
-        finally
-        {
-            store.Settings.CheckForUpdates = before;
-            store.SaveSettings();
-        }
+        using var about = new AboutPageViewModel(AppHost.Get<Filee.Core.Localization.ILocalizer>(), AppHost.Get<UpdateService>());
+        Assert.True(about.CheckNowCommand.CanExecute(null));
     }
 }

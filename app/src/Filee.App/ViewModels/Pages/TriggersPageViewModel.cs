@@ -23,11 +23,13 @@ public sealed partial class TriggerGestureViewModel : ObservableObject
     private readonly Action _save;
     private bool _loading = true;
 
-    public TriggerGestureViewModel(TriggerGesture gesture, ILocalizer loc, Action save)
+    /// <param name="clipboardAvailable">The platform can read the clipboard (<see cref="IPlatformServices.SupportsClipboard"/>).</param>
+    public TriggerGestureViewModel(TriggerGesture gesture, ILocalizer loc, Action save, bool clipboardAvailable = false)
     {
         _gesture = gesture;
         _loc = loc;
         _save = save;
+        ClipboardAvailable = clipboardAvailable;
         Kinds = Enum.GetValues<TriggerKind>().Select(k => new Choice<TriggerKind>(k, loc[$"triggers.kind.{k}"])).ToList();
         Buttons = Enum.GetValues<TriggerMouseButton>().Where(b => b != TriggerMouseButton.None)
             .Select(b => new Choice<TriggerMouseButton>(b, loc[$"triggers.button.{b}"])).ToList();
@@ -36,6 +38,7 @@ public sealed partial class TriggerGestureViewModel : ObservableObject
         Scopes = Enum.GetValues<TriggerScope>()
             .Select(s => new Choice<TriggerScope>(s, loc[s == TriggerScope.FileManager ? $"triggers.scope.{s}{platform}" : $"triggers.scope.{s}"]))
             .ToList();
+        Faces = Enum.GetValues<DonutFace>().Select(f => new Choice<DonutFace>(f, loc[$"triggers.face.{f}"])).ToList();
         RecordLabel = loc["triggers.record"];
         RecordingLabel = loc["triggers.recording"];
         SystemLabel = loc["triggers.threshold_system"];
@@ -51,6 +54,8 @@ public sealed partial class TriggerGestureViewModel : ObservableObject
         DragThreshold = gesture.DragThreshold;
         HoldMilliseconds = gesture.HoldMilliseconds;
         Scope = Scopes.First(s => s.Value == gesture.Scope);
+        Clipboard = gesture.Clipboard;
+        Face = Faces.First(f => f.Value == gesture.Face);
         _loading = false;
     }
 
@@ -58,6 +63,7 @@ public sealed partial class TriggerGestureViewModel : ObservableObject
     public IReadOnlyList<Choice<TriggerKind>> Kinds { get; }
     public IReadOnlyList<Choice<TriggerMouseButton>> Buttons { get; }
     public IReadOnlyList<Choice<TriggerScope>> Scopes { get; }
+    public IReadOnlyList<Choice<DonutFace>> Faces { get; }
     public string RecordLabel { get; }
     public string RecordingLabel { get; }
     public string SystemLabel { get; }
@@ -68,10 +74,11 @@ public sealed partial class TriggerGestureViewModel : ObservableObject
         && _gesture.Modifiers == ModifierKeys.Ctrl
         && _gesture.Button == TriggerMouseButton.Right
         && _gesture.Scope == TriggerScope.FileManager;
+    public bool ClipboardAvailable { get; }
 
     [ObservableProperty] private bool _enabled;
 
-    [ObservableProperty, NotifyPropertyChangedFor(nameof(UsesMouse), nameof(UsesKey), nameof(UsesThreshold), nameof(UsesHold))]
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(UsesMouse), nameof(UsesKey), nameof(UsesThreshold), nameof(UsesHold), nameof(UsesClipboard))]
     private Choice<TriggerKind> _kind = null!;
 
     [ObservableProperty] private bool _ctrl;
@@ -83,12 +90,16 @@ public sealed partial class TriggerGestureViewModel : ObservableObject
     [ObservableProperty, NotifyPropertyChangedFor(nameof(ThresholdText))] private int _dragThreshold;
     [ObservableProperty] private int _holdMilliseconds;
     [ObservableProperty] private Choice<TriggerScope> _scope = null!;
+    [ObservableProperty] private bool _clipboard;
+    [ObservableProperty] private Choice<DonutFace> _face = null!;
     [ObservableProperty, NotifyPropertyChangedFor(nameof(KeyText))] private bool _isRecording;
 
     public bool UsesMouse => Kind.Value != TriggerKind.KeyChord;
     public bool UsesKey => Kind.Value == TriggerKind.KeyChord;
     public bool UsesThreshold => Kind.Value == TriggerKind.Drag;
     public bool UsesHold => Kind.Value == TriggerKind.Hold;
+    /// <summary>A keyboard shortcut where the clipboard can be read: it may convert what is on the clipboard.</summary>
+    public bool UsesClipboard => UsesKey && ClipboardAvailable;
     public string KeyText => IsRecording ? RecordingLabel : string.IsNullOrEmpty(Key) ? "—" : Key;
     public string ThresholdText => DragThreshold == 0 ? SystemLabel : $"{DragThreshold}px";
     public string Summary => GestureText.Describe(_gesture, _loc);
@@ -97,13 +108,13 @@ public sealed partial class TriggerGestureViewModel : ObservableObject
     partial void OnKindChanged(Choice<TriggerKind>? oldValue, Choice<TriggerKind> newValue) => Choices.Restore(oldValue, newValue, v => Kind = v);
     partial void OnButtonChanged(Choice<TriggerMouseButton>? oldValue, Choice<TriggerMouseButton> newValue) => Choices.Restore(oldValue, newValue, v => Button = v);
     partial void OnScopeChanged(Choice<TriggerScope>? oldValue, Choice<TriggerScope> newValue) => Choices.Restore(oldValue, newValue, v => Scope = v);
+    partial void OnFaceChanged(Choice<DonutFace>? oldValue, Choice<DonutFace> newValue) => Choices.Restore(oldValue, newValue, v => Face = v);
 
     protected override void OnPropertyChanged(System.ComponentModel.PropertyChangedEventArgs e)
     {
         base.OnPropertyChanged(e);
         if (_loading || e.PropertyName is nameof(IsRecording) or nameof(KeyText) or nameof(ThresholdText) or nameof(Summary)
-            or nameof(UsesMouse) or nameof(UsesKey) or nameof(UsesThreshold) or nameof(UsesHold)
-            or nameof(IsDefaultShortcut))
+            or nameof(UsesMouse) or nameof(UsesKey) or nameof(UsesThreshold) or nameof(UsesHold) or nameof(UsesClipboard) or nameof(IsDefaultShortcut))
             return;
 
         _gesture.Enabled = Enabled;
@@ -115,6 +126,8 @@ public sealed partial class TriggerGestureViewModel : ObservableObject
         _gesture.DragThreshold = Math.Clamp(DragThreshold, 0, 200);
         _gesture.HoldMilliseconds = Math.Clamp(HoldMilliseconds, 150, 3000);
         _gesture.Scope = Scope.Value;
+        _gesture.Clipboard = Clipboard;
+        _gesture.Face = Face.Value;
         OnPropertyChanged(nameof(Summary));
         OnPropertyChanged(nameof(IsDefaultShortcut));
         _save();
@@ -261,7 +274,7 @@ public sealed partial class TriggersPageViewModel : ObservableObject, IDisposabl
         if (triggers is not null)
             triggers.StatusChanged += OnTriggerStatusChanged;
         foreach (var gesture in store.Settings.Triggers.OrderBy(g => OperatingSystem.IsWindows() && g.Id == "winzlee-ctrl-right" ? 0 : 1))
-            Gestures.Add(new TriggerGestureViewModel(gesture, loc, Save));
+            Gestures.Add(new TriggerGestureViewModel(gesture, loc, Save, platform?.SupportsClipboard == true));
         ExcludedApps = new ExcludedAppsViewModel(store.Settings.ExcludedProcesses, platform, Save);
         Flip = new FlipOptionsViewModel(store, loc, Save);
     }
@@ -346,7 +359,7 @@ public sealed partial class TriggersPageViewModel : ObservableObject, IDisposabl
     {
         var gesture = new TriggerGesture { Modifiers = ModifierKeys.Alt, Button = TriggerMouseButton.Left };
         _store.Settings.Triggers.Add(gesture);
-        Gestures.Add(new TriggerGestureViewModel(gesture, _loc, Save));
+        Gestures.Add(new TriggerGestureViewModel(gesture, _loc, Save, _platform?.SupportsClipboard == true));
         Save();
     }
 

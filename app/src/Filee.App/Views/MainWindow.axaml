@@ -60,7 +60,7 @@
     </ResourceDictionary>
   </Window.Resources>
   <Grid ColumnDefinitions="Auto,*">
-    <Border x:Name="WinzleeRail" Grid.Column="0" Width="{Binding SidebarWidth}"
+    <Border x:Name="WinzleeRail" Grid.Column="0" Width="{Binding NavWidth}"
             Background="{DynamicResource WinzleeRailBrush}"
             BorderBrush="{DynamicResource WinzleeLineBrush}" BorderThickness="0,0,1,0">
       <DockPanel Margin="10,12,10,10">
@@ -68,10 +68,10 @@
         <StackPanel DockPanel.Dock="Top" Spacing="14">
           <StackPanel Orientation="Horizontal" Spacing="11">
             <Button x:Name="NavigationBurger" Classes="navlink"
-                    Command="{Binding ToggleNavigationCommand}"
+                    Command="{Binding ToggleNavCommand}"
                     Width="40" Height="40" Padding="9" HorizontalContentAlignment="Center"
-                    ToolTip.Tip="{DynamicResource winzlee.nav_toggle}"
-                    AutomationProperties.Name="{DynamicResource winzlee.nav_toggle}">
+                    ToolTip.Tip="{Binding NavToggleTip}"
+                    AutomationProperties.Name="{Binding NavToggleTip}">
               <TextBlock Text="☰" FontSize="18" HorizontalAlignment="Center" VerticalAlignment="Center"/>
             </Button>
             <Image Width="22" Height="22" Source="avares://Winzlee/Assets/Icons/winzlee.png" IsVisible="{Binding IsNavigationExpanded}" VerticalAlignment="Center"/>
@@ -86,7 +86,7 @@
           <Border Height="1" Background="{DynamicResource WinzleeLineBrush}" Margin="0,0,0,7" />
           <Button x:Name="GeneralNavigationButton" Classes="navlink"
                   Classes.active="{Binding IsGeneralSelected}" Command="{Binding OpenGeneralCommand}"
-                  ToolTip.Tip="{DynamicResource nav.general}" HorizontalContentAlignment="Left">
+                  ToolTip.Tip="{DynamicResource nav.general}" AutomationProperties.Name="{DynamicResource nav.general}" HorizontalContentAlignment="Left">
             <StackPanel Orientation="Horizontal" Spacing="12">
               <PathIcon Data="{StaticResource Icon.Settings}" Width="18" Height="18"/>
               <TextBlock Text="{DynamicResource nav.general}" IsVisible="{Binding IsNavigationExpanded}"
@@ -95,7 +95,7 @@
           </Button>
           <Button x:Name="AboutNavigationButton" Classes="navlink"
                   Classes.active="{Binding IsAboutSelected}" Command="{Binding OpenAboutCommand}"
-                  ToolTip.Tip="{DynamicResource nav.about}" HorizontalContentAlignment="Left">
+                  ToolTip.Tip="{DynamicResource nav.about}" AutomationProperties.Name="{DynamicResource nav.about}" HorizontalContentAlignment="Left">
             <StackPanel Orientation="Horizontal" Spacing="12">
               <PathIcon Data="{StaticResource Icon.Info}" Width="18" Height="18"/>
               <TextBlock Text="{DynamicResource nav.about}" IsVisible="{Binding IsNavigationExpanded}"
@@ -119,10 +119,10 @@
           <ListBox.ItemTemplate>
             <DataTemplate x:DataType="vm:NavItem">
               <StackPanel Orientation="Horizontal" Spacing="12"
-                          ToolTip.Tip="{Binding Title}">
+                          ToolTip.Tip="{Binding Tip}" AutomationProperties.Name="{Binding Title}">
                 <PathIcon Width="18" Height="18" Data="{Binding Icon}" VerticalAlignment="Center"/>
                 <TextBlock Text="{Binding Title}" VerticalAlignment="Center"
-                           IsVisible="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).IsNavigationExpanded}"/>
+                           IsVisible="{Binding ShowTitle}"/>
               </StackPanel>
             </DataTemplate>
           </ListBox.ItemTemplate>
@@ -141,7 +141,7 @@
       </Border>
       <ScrollViewer Grid.Row="1" x:Name="PageScroller"
                     VerticalScrollBarVisibility="{Binding PageScroll}">
-        <ContentControl Classes="page" Content="{Binding CurrentPage}"
+        <ContentControl x:Name="PageContent" Content="{Binding CurrentPage}"
                         Margin="28,24,28,34" MaxWidth="1040" HorizontalAlignment="Stretch"/>
       </ScrollViewer>
     </Grid>

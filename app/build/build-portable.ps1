@@ -1,11 +1,22 @@
 # Builds the Linux or macOS portable package (tar.gz + SHA256SUMS) on its own operating system. macOS also gets a
-# disk image (Filee.app next to an Applications link, to drag it there), signed and notarized as the app is.
+# disk image (the signed Filee.app next to an Applications link, to drag it there, on the background and window
+# layout of installer/macos/dmg, built with dmgbuild, pinned in installer/macos/dmg/requirements.txt). The image
+# itself is not signed, and neither it nor the app is notarized here.
 #
 # Linux packages must run on Ubuntu 22.04 (glibc 2.35). rhwp's Linux release needs a newer glibc, so CI builds it from
-# source on Ubuntu 22.04 (build/build-linux-native.py) and passes it in:
-#   -RhwpOverride <dir>  a folder with the rhwp program (rhwp's release archive layout) used instead of the rhwp
-#                        download pinned in engines.json
+# source on Ubuntu 22.04 (build/build-native.py) and passes it in:
+#   -RhwpOverride <dir>     a folder with the rhwp program (rhwp's release archive layout) used instead of the rhwp
+#                           download pinned in engines.json
 # Without it (local builds) the package uses the download, which needs a newer glibc.
+# Unhwp's NuGet package has no linux-arm64 library; CI builds it the same way and passes it in:
+#   -UnhwpOverride <file>   libunhwp.so, put next to the app (dotnet publish -p:UnhwpNativeLibrary)
+# Without it a linux-arm64 package has no Unhwp (HWP/HWPX to text, Markdown and HTML).
+#
+# macOS packages must run on macOS 13 (LSMinimumSystemVersion). Magick.NET's own macOS ImageMagick library needs a
+# newer macOS, and Magick.NET 15 has none for Intel Macs, so the same Magick.Native release built for macOS 13
+# (.github/workflows/magick-native-macos.yml, pinned in build/fetch-magick-native.ps1) replaces it on Apple silicon and
+# is added on Intel. Every Mach-O file is then checked against LSMinimumSystemVersion (build/check-macho-minos.py)
+# before signing.
 [CmdletBinding()]
 param(
     [ValidateSet('linux-x64', 'linux-arm64', 'osx-x64', 'osx-arm64')][string]$Runtime,
@@ -13,7 +24,8 @@ param(
     [string]$OutputDir = (Join-Path $PSScriptRoot '../Releases'),
     [string]$SigningIdentity = '-',
     [switch]$SkipFonts,
-    [string]$RhwpOverride
+    [string]$RhwpOverride,
+    [string]$UnhwpOverride
 )
 
 $ErrorActionPreference = 'Stop'
@@ -26,8 +38,23 @@ if (-not $Runtime) {
 if (($Runtime.StartsWith('osx-') -and -not $IsMacOS) -or ($Runtime.StartsWith('linux-') -and -not $IsLinux)) {
     throw "Build $Runtime on its native operating system."
 }
+if ($Runtime.StartsWith('osx-')) {
+    python3 -c 'import dmgbuild' 2>$null
+    if ($LASTEXITCODE -ne 0) {
+        throw 'The disk image needs dmgbuild: install installer/macos/dmg/requirements.txt into an active virtual environment (CONTRIBUTING.md).'
+    }
+}
 if ($RhwpOverride -and -not $Runtime.StartsWith('linux-')) {
     throw '-RhwpOverride is for Linux packages.'
+}
+if ($UnhwpOverride -and $Runtime -ne 'linux-arm64') {
+    throw '-UnhwpOverride is for linux-arm64 packages (the others get the library from the Unhwp package).'
+}
+$native = @()
+if ($UnhwpOverride) {
+    $UnhwpOverride = (Resolve-Path -LiteralPath $UnhwpOverride).Path
+    if ((Split-Path $UnhwpOverride -Leaf) -ne 'libunhwp.so') { throw "-UnhwpOverride: $UnhwpOverride is not libunhwp.so." }
+    $native = @("-p:UnhwpNativeLibrary=$UnhwpOverride")
 }
 if ($RhwpOverride) {
     $RhwpOverride = (Resolve-Path -LiteralPath $RhwpOverride).Path
@@ -68,7 +95,7 @@ if (-not $SkipFonts) { & (Join-Path $PSScriptRoot 'fetch-fonts.ps1') }
 foreach ($project in @('Filee.App', 'Filee.Cli')) {
     Invoke-Checked "Publish $project" {
         dotnet publish (Join-Path $root "src/$project/$project.csproj") -c Release -r $Runtime --self-contained true `
-            "-p:Version=$Version" -p:FileeRelease=true -p:PublishReadyToRun=false -o $publish
+            "-p:Version=$Version" -p:FileeRelease=true -p:PublishReadyToRun=false @native -o $publish
     }
 }
 $engines = Join-Path $publish 'engines'
@@ -93,6 +120,17 @@ foreach ($notice in @('LICENSE', 'THIRD-PARTY-NOTICES.md')) {
 }
 
 if ($Runtime.StartsWith('osx-')) {
+    if (-not (Test-Path -LiteralPath (Join-Path $publish 'Magick.NET-Q8-AnyCPU.dll') -PathType Leaf)) {
+        throw 'Publish did not produce Magick.NET-Q8-AnyCPU.dll'
+    }
+    # Magick.NET 15 ships the Apple silicon library only: replaced there, added on Intel.
+    $library = Join-Path $publish "Magick.Native-Q8-$($Runtime.Substring(4)).dll.dylib"
+    if ($Runtime -eq 'osx-arm64' -and -not (Test-Path -LiteralPath $library -PathType Leaf)) {
+        throw "Publish did not produce $(Split-Path $library -Leaf)"
+    }
+    & (Join-Path $PSScriptRoot 'fetch-magick-native.ps1') -Runtime $Runtime -Destination $publish
+    Invoke-Checked 'Check minimum macOS' { python3 (Join-Path $PSScriptRoot 'check-macho-minos.py') $publish }
+
     $contents = Join-Path $appBundle 'Contents'
     $resources = Join-Path $contents 'Resources'
     New-Item -ItemType Directory -Path $resources | Out-Null
@@ -144,23 +182,27 @@ else {
     Copy-Item -LiteralPath (Join-Path $root 'installer/linux/INSTALL.txt') -Destination $package
     Copy-Item -LiteralPath (Join-Path $root 'installer/linux/kwin') -Destination $package -Recurse
     Copy-Item -LiteralPath (Join-Path $root 'installer/linux/gnome') -Destination $package -Recurse
+    Copy-Item -LiteralPath (Join-Path $root 'installer/linux/hyprland') -Destination $package -Recurse
+    Copy-Item -LiteralPath (Join-Path $root 'installer/linux/yazi') -Destination $package -Recurse
     Copy-Item -LiteralPath (Join-Path $root 'docs/GNOME-WAYLAND.md') -Destination $package
 }
 Invoke-Checked 'Installer permissions' { chmod +x (Join-Path $package 'install.sh') (Join-Path $package 'uninstall.sh') }
+# Keep the marker outside the signed macOS bundle. The install scripts keep installed copies separate.
+New-Item -ItemType File -Path (Join-Path $package 'filee.portable') | Out-Null
 $temporaryArchive = "$archive.$([Guid]::NewGuid().ToString('N')).partial"
 Invoke-Checked 'Create tar.gz' { tar -czf $temporaryArchive -C $stage $packageName }
 Move-Item -LiteralPath $temporaryArchive -Destination $archive
 $packages = @($archive)
 if ($Runtime.StartsWith('osx-')) {
-    # The same signed Filee.app, next to a link to /Applications to drag it onto. ditto keeps the signature's
-    # extended attributes. install.sh (in the tar.gz) is still the way to get the filee command.
-    $volume = Join-Path $stage 'dmg'
-    New-Item -ItemType Directory -Path $volume | Out-Null
-    Invoke-Checked 'Copy app for the disk image' { ditto $appBundle (Join-Path $volume 'Filee.app') }
-    Invoke-Checked 'Applications link' { ln -s /Applications (Join-Path $volume 'Applications') }
-    Copy-Item -LiteralPath (Join-Path $root 'installer/macos/INSTALL.txt') -Destination $volume
+    # The same signed Filee.app, next to a link to /Applications to drag it onto, on the background and window
+    # layout of installer/macos/dmg/settings.py. dmgbuild copies the app with ditto, which keeps the signature's
+    # extended attributes; settings.py checks the copies. install.sh (in the tar.gz) is still the way to get the filee
+    # command.
     $temporaryImage = "$diskImage.$([Guid]::NewGuid().ToString('N')).partial.dmg"
-    Invoke-Checked 'Create dmg' { hdiutil create -volname Filee -srcfolder $volume -fs HFS+ -format UDZO -ov $temporaryImage | Out-Null }
+    $dmgFolder = Join-Path $root 'installer/macos/dmg'
+    Invoke-Checked 'Create dmg' {
+        python3 -m dmgbuild -s (Join-Path $dmgFolder 'settings.py') -D "app=$appBundle" -D "dir=$dmgFolder" Filee $temporaryImage | Out-Null
+    }
     Move-Item -LiteralPath $temporaryImage -Destination $diskImage
     $packages += $diskImage
 }

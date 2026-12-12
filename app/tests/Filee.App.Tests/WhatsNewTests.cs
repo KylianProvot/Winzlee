@@ -33,8 +33,11 @@ public class WhatsNewTests
 
     // ───────────────────────── Manifests ─────────────────────────
 
-    [AvaloniaFact]
-    public void The_2_0_0_deck_ships_with_its_media_and_texts()
+    [AvaloniaTheory]
+    [InlineData("2.0.0")]
+    [InlineData("2.3.0")]
+    [InlineData("2.5.0")]
+    public void A_deck_ships_with_its_media_and_texts(string version)
     {
         TestServices.EnsureInitialized("en");
         var decks = SlideDeck.LoadAll("Winzlee");
@@ -62,7 +65,8 @@ public class WhatsNewTests
         Assert.All(media, f => Assert.True(f.Length <= 400 * 1024, $"{f.Name} is {f.Length / 1024} KB"));
         foreach (var pack in media.GroupBy(f => f.DirectoryName))
             Assert.True(pack.Sum(f => f.Length) <= 2 * 1024 * 1024, $"{pack.Key} adds up to more than 2 MB");
-        Assert.True(media.Sum(f => f.Length) <= 6 * 1024 * 1024, "the shared and Portuguese media exceed 6 MB");
+        // Every deck stays in the installers (About → "What's new" shows the newest), about 2 MB a release.
+        Assert.True(media.Sum(f => f.Length) <= 8 * 1024 * 1024, "the shared and Portuguese media exceed 8 MB");
     }
 
     [Theory]
@@ -318,7 +322,7 @@ public class WhatsNewTests
 
     // ───────────────────────── The window ─────────────────────────
 
-    private static WhatsNewWindow Open(string language = "en", Action? beforeOpening = null)
+    private static WhatsNewWindow Open(string language = "en", Action? beforeOpening = null, Version? version = null)
     {
         TestServices.EnsureInitialized(language);
         beforeOpening?.Invoke();
@@ -531,7 +535,7 @@ public class WhatsNewTests
         try
         {
             service.CurrentVersion = new Version(2, 0, 3);
-            var vm = new MainWindowViewModel(AppHost.Services, AppHost.Get<ILocalizer>(), AppHost.Get<UpdateService>());
+            var vm = new MainWindowViewModel(AppHost.Services, AppHost.Get<ILocalizer>(), AppHost.Get<UpdateService>(), AppHost.Get<UserDataStore>());
             vm.Navigate("about");
             var window = new MainWindow { DataContext = vm, Width = 1080, Height = 820 };
             window.Show();
@@ -551,7 +555,7 @@ public class WhatsNewTests
 
             // A version older than every deck has nothing to offer.
             service.CurrentVersion = new Version(1, 12, 0);
-            using var older = new AboutPageViewModel(AppHost.Get<ILocalizer>(), store, AppHost.Get<UpdateService>(), service);
+            using var older = new AboutPageViewModel(AppHost.Get<ILocalizer>(), AppHost.Get<UpdateService>(), service);
             Assert.False(older.HasWhatsNew);
         }
         finally
@@ -600,6 +604,64 @@ public class WhatsNewTests
         finally
         {
             window.Close();
+            theme.Apply(new ThemeSettings(), "en");
+        }
+    }
+
+    /// <summary>
+    /// The 2.3.0 and 2.5.0 slides in a few languages: every slide's text fits and, with reduced motion, shows its
+    /// poster frame (what the installer shows too). A screenshot of each slide.
+    /// </summary>
+    [AvaloniaTheory]
+    [InlineData("2.3.0", "en", false)]
+    [InlineData("2.3.0", "en", true)]
+    [InlineData("2.3.0", "ko", false)]
+    [InlineData("2.3.0", "ar", false)]
+    [InlineData("2.3.0", "de", false)]
+    [InlineData("2.3.0", "ja", false)]
+    [InlineData("2.3.0", "it", false)]
+    [InlineData("2.3.0", "id", false)]
+    [InlineData("2.5.0", "en", false)]
+    [InlineData("2.5.0", "en", true)]
+    [InlineData("2.5.0", "ko", false)]
+    [InlineData("2.5.0", "ar", false)]
+    [InlineData("2.5.0", "de", false)]
+    [InlineData("2.5.0", "ja", false)]
+    [InlineData("2.5.0", "ru", false)]
+    [InlineData("2.5.0", "mn", false)]
+    [InlineData("2.5.0", "ne", true)]
+    public void Slides_render_on_their_posters(string version, string language, bool dark)
+    {
+        TestServices.EnsureInitialized(language);
+        var theme = AppHost.Get<ThemeService>();
+        var motion = Motion.Enabled;
+        var window = Open(language, () =>
+        {
+            theme.Apply(new ThemeSettings { Mode = dark ? ThemeMode.Dark : ThemeMode.Light }, language);
+            Motion.Set(false);
+        }, new Version(version));
+        try
+        {
+            var slides = window.SlideShow;
+            Assert.Equal(6, slides.Slides.Count);
+            var heights = new HashSet<double>();
+            for (var i = 0; i < slides.Slides.Count; i++)
+            {
+                slides.GoTo(i);
+                Pump();
+                heights.Add(window.Bounds.Height);
+                var media = slides.Media;
+                Assert.True(media.HasPicture, $"slide {i} has no picture");
+                Assert.InRange(slides.Slides[i].PosterFrame, 0, media.FrameCount - 1);
+                Assert.Equal(slides.Slides[i].PosterFrame, media.CurrentFrame);
+                Save(window, $"whatsnew-{version}-{language}-{(dark ? "dark" : "light")}-{i + 1}-{slides.Slides[i].Id}.png");
+            }
+            Assert.Single(heights);
+        }
+        finally
+        {
+            window.Close();
+            Motion.Set(motion);
             theme.Apply(new ThemeSettings(), "en");
         }
     }

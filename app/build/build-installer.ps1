@@ -40,7 +40,8 @@ param(
     [string]$OutputDir = (Join-Path $PSScriptRoot '..\Releases'),
     [switch]$Portable,
     [string]$CertificateThumbprint,
-    [switch]$CheckOnly
+    [switch]$CheckOnly,
+    [ValidateSet('win-x64', 'win-arm64')][string]$Runtime = 'win-x64'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -70,17 +71,24 @@ if ($CheckOnly) {
     $OutputDir = $check
 }
 elseif (-not $PublishDir) {
-    $PublishDir = Join-Path $root 'publish\win-x64'
+    $PublishDir = Join-Path $root "publish\$Runtime"
     Remove-Item $PublishDir -Recurse -Force -ErrorAction SilentlyContinue
+    # Unhwp's package has no win-arm64 library: the pinned ARM64 build goes next to Filee.exe through the build.
+    $native = @()
+    if ($Runtime -eq 'win-arm64') {
+        $natives = Join-Path $cache 'win-arm64-native'
+        & (Join-Path $PSScriptRoot 'fetch-engines.ps1') -Runtime $Runtime -Only unhwp -Destination $natives
+        $native = @("-p:UnhwpNativeLibrary=$(Join-Path $natives 'unhwp\unhwp.dll')")
+    }
     Invoke-Checked 'dotnet publish' {
-        dotnet publish (Join-Path $root 'src\Filee.App\Filee.App.csproj') -c Release -r win-x64 --self-contained `
-            "-p:Version=$Version" -p:PublishReadyToRun=true -p:FileeRelease=true -o $PublishDir
+        dotnet publish (Join-Path $root 'src\Filee.App\Filee.App.csproj') -c Release -r $Runtime --self-contained `
+            "-p:Version=$Version" -p:PublishReadyToRun=true -p:FileeRelease=true @native -o $PublishDir
     }
     # The command line, in the same folder so it shares the runtime and the engines (filee-cli.exe). Its name can't
     # be filee.exe next to Filee.exe, so the "filee" command is cli\filee.cmd, which Setup can put on PATH.
     Invoke-Checked 'dotnet publish (cli)' {
-        dotnet publish (Join-Path $root 'src\Filee.Cli\Filee.Cli.csproj') -c Release -r win-x64 --self-contained `
-            "-p:Version=$Version" -p:PublishReadyToRun=true -p:FileeRelease=true -o $PublishDir
+        dotnet publish (Join-Path $root 'src\Filee.Cli\Filee.Cli.csproj') -c Release -r $Runtime --self-contained `
+            "-p:Version=$Version" -p:PublishReadyToRun=true -p:FileeRelease=true @native -o $PublishDir
     }
     # Native debug symbols from NuGet packages (libSkiaSharp.pdb, libHarfBuzzSharp.pdb: ~105 MB) are useless to users.
     # Filee.App's publish removes them, but publishing the command line into the same folder brings them back.
@@ -88,41 +96,23 @@ elseif (-not $PublishDir) {
     New-Item -ItemType Directory -Force -Path (Join-Path $PublishDir 'cli') | Out-Null
     Set-Content (Join-Path $PublishDir 'cli\filee.cmd') "@`"%~dp0..\filee-cli.exe`" %*" -Encoding ascii
     # Next to Filee.exe: the Explorer menu package's external location is the install folder.
-    & (Join-Path $PSScriptRoot 'build-explorer-menu.ps1') -Destination $PublishDir -Version $Version
+    $architecture = $Runtime.Substring(4)
+    & (Join-Path $PSScriptRoot 'build-explorer-menu.ps1') -Destination $PublishDir -Version $Version -Architecture $architecture
     # Only the small rhwp and 7-Zip are bundled; the app downloads the others when the user picks them. The Microsoft
     # C++ runtime goes next to rhwp.exe and next to Filee.exe (unhwp.dll imports VCRUNTIME140.dll), so neither needs
     # the Visual C++ Redistributable (#248).
     & (Join-Path $PSScriptRoot 'fetch-engines.ps1') -Only rhwp, 7zip -Destination (Join-Path $PublishDir 'engines') -RuntimeTo $PublishDir
-    # HatchZip is part of the Winzlee radial archive workflow; both the installed
-    # and portable packages must contain the exact same verified binary.
-    $hatchArchive = Join-Path $cache 'hatchzip-windows-v0.1.7.zip'
-    New-Item -ItemType Directory -Force -Path $cache | Out-Null
-    Invoke-WebRequest -Uri 'https://github.com/xevrion/hatchzip/releases/download/v0.1.7/hatchzip-x86_64-windows.zip' -OutFile $hatchArchive
-    $hash = (Get-FileHash $hatchArchive -Algorithm SHA256).Hash.ToLowerInvariant()
-    if ($hash -ne 'd7cc7c448cd803eaac606f7b09c20023453f231d3d0684429ecc25eab247d6d3') {
-        throw "HatchZip release hash mismatch: $hash"
-    }
-    $hatchExpanded = Join-Path $cache 'hatchzip-expanded'
-    Remove-Item $hatchExpanded -Recurse -Force -ErrorAction SilentlyContinue
-    Expand-Archive -Path $hatchArchive -DestinationPath $hatchExpanded -Force
-    $hatchExe = Get-ChildItem $hatchExpanded -Recurse -File -Filter 'hatchzip.exe' | Select-Object -First 1
-    if (-not $hatchExe) { throw 'Verified HatchZip archive contains no hatchzip.exe' }
-    $hatchDestination = Join-Path $PublishDir 'engines\hatchzip'
-    New-Item -ItemType Directory -Force -Path $hatchDestination | Out-Null
-    Copy-Item $hatchExe.FullName (Join-Path $hatchDestination 'hatchzip.exe')
-    foreach ($license in @('LICENSE-MIT', 'LICENSE-APACHE', 'LICENSE-UNRAR')) {
-        Invoke-WebRequest -Uri "https://raw.githubusercontent.com/xevrion/hatchzip/v0.1.7/$license" -OutFile (Join-Path $hatchDestination $license)
-    }
-    & (Join-Path $hatchDestination 'hatchzip.exe') --version
-    if ($LASTEXITCODE -ne 0) { throw 'Bundled HatchZip executable failed its version check' }
+    # HatchZip is bundled for the interactive space-saving extraction mode.
+    & (Join-Path $PSScriptRoot 'fetch-hatchzip.ps1') -Destination (Join-Path $PublishDir 'engines\hatchzip')
 }
 $PublishDir = (Resolve-Path $PublishDir).Path
 if (-not (Test-Path (Join-Path $PublishDir 'Winzlee.exe'))) { throw "Winzlee.exe is missing in $PublishDir" }
 if (-not $CheckOnly) {
     # Without them rhwp and unhwp fail on PCs without the Visual C++ Redistributable (#248). They go into the payload
     # and the portable zip; Setup checks again after unpacking (RuntimeCheck) on the user's PC.
-    foreach ($dll in 'vcruntime140.dll', 'engines\rhwp\msvcp140.dll', 'engines\rhwp\vcruntime140.dll') {
-        if (-not (Test-Path (Join-Path $PublishDir $dll))) { throw "$dll is missing in $PublishDir (see fetch-engines.ps1 -RuntimeTo)" }
+    $required = if ($Runtime -eq 'win-x64') { 'vcruntime140.dll', 'engines\rhwp\msvcp140.dll', 'engines\rhwp\vcruntime140.dll' } else { @('unhwp.dll') }
+    foreach ($dll in $required) {
+        if (-not (Test-Path (Join-Path $PublishDir $dll))) { throw "$dll is missing in $PublishDir (see fetch-engines.ps1)" }
     }
     if (-not (Test-Path (Join-Path $PublishDir 'engines\hatchzip\hatchzip.exe'))) {
         throw 'HatchZip is missing from the installable and portable package payload'
@@ -138,7 +128,7 @@ if (-not $SetupProgram) {
     $setupFolder = Join-Path $cache 'setup'
     Remove-Item $setupFolder -Recurse -Force -ErrorAction SilentlyContinue
     Invoke-Checked 'dotnet publish (setup)' {
-        dotnet publish (Join-Path $root 'src\Filee.Setup\Filee.Setup.csproj') -c Release -r win-x64 -p:FileeSetupPublish=true `
+        dotnet publish (Join-Path $root 'src\Filee.Setup\Filee.Setup.csproj') -c Release -r $Runtime -p:FileeSetupPublish=true `
             "-p:Version=$Version" -o $setupFolder
     }
     $SetupProgram = Join-Path $setupFolder 'Filee.Setup.exe'
@@ -157,7 +147,7 @@ Write-Host "pack installer $Version"
 $fast = @(if ($CheckOnly) { '--fast' })
 Push-Location $root
 try {
-    Invoke-Checked 'make-setup' { dotnet run --no-cache build/tools/make-setup.cs -- $SetupProgram $PublishDir $Version $setupExe @fast }
+    Invoke-Checked 'make-setup' { dotnet run --no-cache build/tools/make-setup.cs -- $SetupProgram $PublishDir $Version $setupExe "--runtime=$Runtime" @fast }
 }
 finally {
     Pop-Location
@@ -200,6 +190,12 @@ if ($Portable) {
     Write-Host "zip  $zip"
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     [System.IO.Compression.ZipFile]::CreateFromDirectory($PublishDir, $zip, [System.IO.Compression.CompressionLevel]::Optimal, $false)
+    # Add only to the archive: the publish folder also supplies Setup's installed payload.
+    $archive = [System.IO.Compression.ZipFile]::Open($zip, [System.IO.Compression.ZipArchiveMode]::Update)
+    try {
+        if (-not $archive.GetEntry('winzlee.portable')) { $null = $archive.CreateEntry('winzlee.portable') }
+    }
+    finally { $archive.Dispose() }
     $files += $zip
 }
 
